@@ -15,13 +15,40 @@
         <key>LIVETRANS_DEVICE</key>
         <string>__UDID__</string>
     </dict>
+    <!-- Hour를 비워 월~금 매시간 실행한다. -->
     <key>StartCalendarInterval</key>
-    <dict>
-        <key>Hour</key>
-        <integer>10</integer>
-        <key>Minute</key>
-        <integer>10</integer>
-    </dict>
+    <array>
+        <dict>
+            <key>Weekday</key>
+            <integer>1</integer>
+            <key>Minute</key>
+            <integer>10</integer>
+        </dict>
+        <dict>
+            <key>Weekday</key>
+            <integer>2</integer>
+            <key>Minute</key>
+            <integer>10</integer>
+        </dict>
+        <dict>
+            <key>Weekday</key>
+            <integer>3</integer>
+            <key>Minute</key>
+            <integer>10</integer>
+        </dict>
+        <dict>
+            <key>Weekday</key>
+            <integer>4</integer>
+            <key>Minute</key>
+            <integer>10</integer>
+        </dict>
+        <dict>
+            <key>Weekday</key>
+            <integer>5</integer>
+            <key>Minute</key>
+            <integer>10</integer>
+        </dict>
+    </array>
     <key>StandardOutPath</key>
     <string>__HOME__/Library/Logs/LiveTrans/refresh.log</string>
     <key>StandardErrorPath</key>
