@@ -85,8 +85,13 @@ final class Transcriber {
         #endif
         continuation?.finish()
         continuation = nil
-        try await analyzer?.finalizeAndFinishThroughEndOfInput()
-        analyzer = nil
+        defer { analyzer = nil }
+        do {
+            try await analyzer?.finalizeAndFinishThroughEndOfInput()
+        } catch {
+            await analyzer?.cancelAndFinishNow()
+            throw error
+        }
     }
 
     #if os(macOS)

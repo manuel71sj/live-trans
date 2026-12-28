@@ -28,6 +28,7 @@ struct ContentView: View {
     @State private var runningInput: AudioInputDevice?
     /// 멈춰 있을 때 다음 시작에 쓸 입력 장치
     @State private var nextInput: AudioInputDevice?
+    @State private var inputSwitchTask: Task<Void, Never>?
     #endif
 
     /// 스크롤 추적용: 내용 높이와, 그 시점에 맨 아래를 보고 있었는지
@@ -154,12 +155,20 @@ struct ContentView: View {
             downloadSource = required.source
         }
         #if os(macOS)
-        // 듣는 중에 장치를 바꾸면 바로 새 장치로 다시 시작한다.
+        // 한 번에 한 장치만 열고, 전환 중 선택이 바뀌면 최신 설정을 이어서 반영한다.
         .onChange(of: inputDeviceUID) {
-            guard model.isRunning else { return }
-            let device = selectedInput
-            runningInput = device ?? AudioInputDevices.systemDefault()
-            Task { await model.switchInput(to: device?.id) }
+            guard model.isRunning, !model.isBusy, inputSwitchTask == nil else { return }
+            inputSwitchTask = Task {
+                defer { inputSwitchTask = nil }
+                var appliedSelection: String
+                repeat {
+                    appliedSelection = inputDeviceUID
+                    let device = selectedInput
+                    let input = device ?? AudioInputDevices.systemDefault()
+                    await model.switchInput(to: device?.id)
+                    runningInput = model.isRunning ? input : nil
+                } while model.isRunning && appliedSelection != inputDeviceUID
+            }
         }
         // 설정을 바꾸거나 장치가 연결·분리되거나 시스템 기본 입력이 바뀌면 다시 고른다.
         .task(id: inputDeviceUID) {
@@ -258,8 +267,7 @@ struct ContentView: View {
     private var transcript: some View {
         ScrollView {
             VStack(spacing: 0) {
-                ForEach(model.blocks.indices, id: \.self) { index in
-                    let block = model.blocks[index]
+                ForEach(model.blocks) { block in
                     columns(
                         source: VStack(alignment: .leading, spacing: 8) {
                             Text(block.source)
@@ -272,7 +280,7 @@ struct ContentView: View {
                         }
                         .font(sourceFont)
                         .lineSpacing(5),
-                        target: Text(block.translation ?? "번역 중…")
+                        target: Text(translationText(for: block))
                             .font(translationFont)
                             .lineSpacing(4)
                             .foregroundStyle(color(of: block.stage))
@@ -432,6 +440,9 @@ struct ContentView: View {
         if !model.status.isEmpty {
             Text(model.status)
         }
+        if model.isFinalizingTranslations {
+            Text("번역·후보정 마무리 중…")
+        }
     }
 
     private var legend: some View {
@@ -479,11 +490,16 @@ struct ContentView: View {
         return paragraphs.joined(separator: "\n\n")
     }
 
+    private func translationText(for block: SessionModel.Block) -> String {
+        if case let .failed(message) = block.stage { return "번역 실패: \(message)" }
+        return block.translation ?? "번역 중…"
+    }
+
     /// 번역 중은 보조 회색, 1차 번역은 호박색, 보정본은 브랜드 블루.
     private func color(of stage: SessionModel.Block.Stage) -> Color {
         switch stage {
         case .translating: Palette.translating
-        case .draft: Palette.draft
+        case .draft, .failed: Palette.draft
         case .refined: Palette.refined
         case .original: Palette.foreground
         }

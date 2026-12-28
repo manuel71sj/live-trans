@@ -5,17 +5,31 @@ import Speech
 @Observable
 @MainActor
 final class SessionModel {
-    struct Block {
-        enum Stage {
-            /// original: 문단 언어가 번역 언어와 같아 번역 없이 원문을 그대로 보이는 블록
+    struct Block: Identifiable {
+        enum Stage: Equatable {
             case translating, draft, refined, original
+            case failed(String)
         }
 
+        let id = UUID()
+        let language: Locale.Language
+        let range: CMTimeRange
         let source: String
-        /// AI가 음성 인식 오류를 고친 전사. 전사 보정이 꺼져 있거나 보정에 실패하면 nil이고, 있으면 번역은 이것을 원문으로 쓴다.
+        /// 보정한 전사는 원전사와 별도로 남긴다.
         var corrected: String?
-        var translation: String?
+        var draft: String?
+        var refined: String?
         var stage: Stage = .translating
+
+        var translation: String? {
+            stage == .original ? source : refined ?? draft
+        }
+    }
+
+    struct Snapshot {
+        let id: UUID
+        let targetLanguage: Locale.Language
+        let blocks: [Block]
     }
 
     /// 확정된 전사 결과 하나. 두 언어의 결과를 시간·신뢰도로 견주기 위해 구간을 함께 둔다.
@@ -34,7 +48,16 @@ final class SessionModel {
     /// 끊김 시점에 쌓인 원문의 말한 시간이 이보다 짧으면 번역하지 않고 다음 말과 합친다.
     private static let minFragmentSeconds = 5.0
 
+    private(set) var sessionID: UUID?
     private(set) var blocks: [Block] = []
+    private var pendingTranslations = 0
+    var isFinalizingTranslations: Bool { !isRunning && pendingTranslations > 0 }
+
+    /// 호출 시점에 문단으로 묶인 전사와 번역 상태를 값으로 반환한다.
+    func snapshot() -> Snapshot? {
+        guard let sessionID, let targetLanguage else { return nil }
+        return Snapshot(id: sessionID, targetLanguage: targetLanguage, blocks: blocks)
+    }
     /// 아직 묶음으로 나가지 않은 확정 원문. 한 언어의 결과만 담는다.
     var pending: [String] { segments[flushedCount...].map(\.text) }
     /// 한글이 든 보조 언어의 진행 중 텍스트가 있으면 그것을, 아니면 주 언어의 것을 보인다.
@@ -44,7 +67,7 @@ final class SessionModel {
     private(set) var isBusy = false
 
     private let transcriber = Transcriber()
-    /// 이번 세션에 확정된 결과 전부. 앞에서 flushedCount개는 이미 블록으로 나갔고, 늦게 온 결과와 견주는 데 쓴다.
+    /// 현재 입력에서 확정된 결과. 앞의 flushedCount개는 이미 블록으로 나갔다.
     private var segments: [Segment] = []
     private var flushedCount = 0
     private var primaryVolatile = ""
@@ -54,8 +77,11 @@ final class SessionModel {
     private var translationTask: Task<String?, Never>?
     private var refineTask: Task<Void, Never>?
     private var silenceTask: Task<Void, Never>?
+    /// 분석기를 교체해도 세션의 상대 시간은 앞선 입력에서 이어진다.
+    private var captureOffset: CMTime = .zero
+    private var captureEnd: CMTime = .zero
     private var pendingStart: CMTime? { segments[flushedCount...].first?.range.start }
-    private var pendingEnd: CMTime { segments.last?.range.end ?? .zero }
+    private var pendingEnd: CMTime { segments[flushedCount...].reduce(.zero) { max($0, $1.range.end) } }
     private var sourceLanguage: Locale.Language?
     /// 장치를 바꿀 때 같은 언어로 다시 시작하기 위해 둔다.
     private var locale: Locale?
@@ -65,10 +91,7 @@ final class SessionModel {
     /// inputDevice가 nil이면 시스템 기본 입력 장치로 듣는다.
     /// secondary가 있으면 그 언어로도 함께 받아 적는다.
     func start(locale: Locale, secondary: Locale?, target: Locale.Language, inputDevice: InputDeviceID?) async {
-        self.locale = locale
-        secondaryLocale = secondary
-        sourceLanguage = locale.language
-        targetLanguage = target
+        guard !isBusy, !isRunning else { return }
         isBusy = true
         defer { isBusy = false }
 
@@ -80,20 +103,47 @@ final class SessionModel {
             #endif
             return
         }
+        await openInput(locale: locale, secondary: secondary, target: target, inputDevice: inputDevice, newSession: true)
+    }
+
+    private func openInput(
+        locale: Locale, secondary: Locale?, target: Locale.Language, inputDevice: InputDeviceID?, newSession: Bool
+    ) async {
         status = "음성 모델 준비 중…"
         do {
+            try Task.checkCancellation()
             let results = try await transcriber.start(locale: locale, secondary: secondary, inputDevice: inputDevice)
-            status = ""
-            isRunning = true
-            // 새 분석기의 오디오 시각은 0부터 다시 시작하므로 이전 세션의 구간을 남기지 않는다.
+            if Task.isCancelled {
+                try await transcriber.stop()
+                status = ""
+                return
+            }
+            if newSession {
+                translationTask?.cancel()
+                refineTask?.cancel()
+                translationTask = nil
+                refineTask = nil
+                pendingTranslations = 0
+                sessionID = UUID()
+                blocks = []
+                captureEnd = .zero
+            }
+            self.locale = locale
+            secondaryLocale = secondary
+            sourceLanguage = locale.language
+            targetLanguage = target
+            captureOffset = captureEnd
             segments = []
             flushedCount = 0
             primaryVolatile = ""
             secondaryVolatile = ""
+            status = ""
+            isRunning = true
             resultsTasks = results.enumerated().map { index, sequence in
                 Task {
                     do {
                         for try await result in sequence {
+                            guard !Task.isCancelled else { break }
                             receive(result, isSecondary: index == 1)
                             restartSilenceTimer()
                         }
@@ -102,29 +152,36 @@ final class SessionModel {
                     }
                 }
             }
+        } catch is CancellationError {
+            status = ""
         } catch {
             status = error.localizedDescription
         }
     }
 
     #if os(macOS)
-    /// 듣는 중에 입력 장치를 바꾼다. 중지한 뒤 같은 언어로 새 장치에서 다시 시작한다.
-    /// 진행 중 문단은 이 시점에 마쳐 번역하고, 이미 받아 적은 내용은 그대로 둔다.
-    /// 엔진만 새 장치로 바꿔 끼우면 장치 지정 뒤 비동기 구성 변경이 엔진을 멈춰 받아 적지 못했다(실측).
+    /// 입력만 다시 열고 같은 회의의 문단과 시간축을 유지한다.
     func switchInput(to inputDevice: AudioDeviceID?) async {
-        guard isRunning, let locale, let targetLanguage else { return }
-        await stop()
-        await start(locale: locale, secondary: secondaryLocale, target: targetLanguage, inputDevice: inputDevice)
+        guard !isBusy, isRunning, let locale, let targetLanguage else { return }
+        isBusy = true
+        defer { isBusy = false }
+        await finishCapture()
+        await openInput(locale: locale, secondary: secondaryLocale, target: targetLanguage, inputDevice: inputDevice, newSession: false)
     }
     #endif
 
     func stop() async {
+        guard !isBusy, isRunning else { return }
         isBusy = true
         defer { isBusy = false }
+        await finishCapture()
+    }
 
+    private func finishCapture() async {
         do {
             try await transcriber.stop()
         } catch {
+            for task in resultsTasks { task.cancel() }
             status = error.localizedDescription
         }
         for task in resultsTasks {
@@ -134,35 +191,29 @@ final class SessionModel {
         silenceTask?.cancel()
         silenceTask = nil
         flushPending()
+        primaryVolatile = ""
+        secondaryVolatile = ""
         isRunning = false
     }
 
     private func receive(_ result: SpeechTranscriber.Result, isSecondary: Bool) {
+        let range = CMTimeRange(start: captureOffset + result.range.start, duration: result.range.duration)
+        captureEnd = max(captureEnd, range.end)
+        let text = String(result.text.characters)
         if result.isFinal {
             if isSecondary { secondaryVolatile = "" } else { primaryVolatile = "" }
-            acceptFinal(result, isSecondary: isSecondary)
+            acceptFinal(Segment(text: text, range: range,
+                                confidence: secondaryLocale == nil ? 0 : Self.averageConfidence(of: result.text),
+                                isSecondary: isSecondary))
         } else {
-            let text = String(result.text.characters)
             if isSecondary { secondaryVolatile = text } else { primaryVolatile = text }
         }
     }
 
-    /// 확정 결과를 도착 즉시 판정한다. 함께 들을 언어가 없으면 그대로 붙인다.
-    /// 한국어는 한글이 있을 때만 받고 받으면 버리지 않으며, 일본어는 시간의 절반 이상이 더 높은 신뢰도의 한국어와 겹칠 때만 지운다.
-    private func acceptFinal(_ result: SpeechTranscriber.Result, isSecondary: Bool) {
-        let text = String(result.text.characters)
-        guard secondaryLocale != nil else {
-            appendFinal(Segment(text: text, range: result.range, confidence: 0, isSecondary: false))
-            return
-        }
-        let segment = Segment(
-            text: text,
-            range: result.range,
-            confidence: Self.averageConfidence(of: result.text),
-            isSecondary: isSecondary
-        )
-        if isSecondary {
-            guard Self.containsHangul(text) else { return }
+    /// 한국어 결과는 한글이 있어야 하며, 시간의 절반 이상이 더 높은 신뢰도의 한국어와 겹치는 일본어 조각만 버린다.
+    private func acceptFinal(_ segment: Segment) {
+        if segment.isSecondary {
+            guard Self.containsHangul(segment.text) else { return }
             // 이미 블록으로 나간 일본어는 지울 수 없으므로 아직 나가지 않은 것만 본다.
             let kept = segments[flushedCount...].filter {
                 $0.isSecondary || !Self.mostlyOverlaps($0.range, segment.range) || $0.confidence >= segment.confidence
@@ -176,14 +227,22 @@ final class SessionModel {
         appendFinal(segment)
     }
 
-    /// 묶음의 첫 결과 시작부터 이번 결과 끝까지가 60초 이상이면 묶음을 번역으로 내보낸다.
-    /// 언어가 바뀌면 한 문단에 한 언어만 담기 위해 길이와 관계없이 먼저 묶음을 마친다.
+    /// 아직 번역하지 않은 조각에 늦은 발화를 시간순으로 끼우고, 언어가 바뀐 곳에서 문단을 끊는다.
     private func appendFinal(_ segment: Segment) {
-        if let last = segments[flushedCount...].last, last.isSecondary != segment.isSecondary {
-            flushPending()
+        let splitsLanguage = segments[flushedCount...].first.map { $0.isSecondary != segment.isSecondary } ?? false
+        if let last = segments[flushedCount...].last, segment.range.start < last.range.start,
+           let index = segments[flushedCount...].firstIndex(where: { segment.range.start < $0.range.start }) {
+            segments.insert(segment, at: index)
+        } else {
+            segments.append(segment)
         }
-        segments.append(segment)
-        if let start = pendingStart, (segment.range.end - start).seconds >= Self.batchSeconds {
+        if splitsLanguage {
+            while let first = segments[flushedCount...].first,
+                  let boundary = segments[flushedCount...].firstIndex(where: { $0.isSecondary != first.isSecondary }) {
+                flushPending(before: boundary)
+            }
+        }
+        if let start = pendingStart, (pendingEnd - start).seconds >= Self.batchSeconds {
             flushPending()
         }
     }
@@ -220,57 +279,71 @@ final class SessionModel {
     }
 
     /// 남은 확정 원문을 한 블록으로 내보내고 (전사 보정 →) 1차 번역 → 후보정 순으로 처리한다. 후보정이 실패하면 1차 번역을 그대로 둔다.
-    private func flushPending() {
-        guard flushedCount < segments.count, let sourceLanguage, let targetLanguage else { return }
+    private func flushPending(before endIndex: Int? = nil) {
+        guard let start = pendingStart, let sessionID, let sourceLanguage, let targetLanguage else { return }
         guard let language = segments[flushedCount].isSecondary ? secondaryLocale?.language : sourceLanguage else { return }
-        let text = pending.joined(separator: " ")
-        flushedCount = segments.count
-        // 문단 언어가 번역 언어와 같으면 번역하지 않고 원문을 그대로 보인다.
-        if language.languageCode == targetLanguage.languageCode {
-            blocks.append(Block(source: text, translation: text, stage: .original))
-            return
+        let paragraph = segments[flushedCount..<(endIndex ?? segments.count)]
+        let text = paragraph.lazy.map(\.text).joined(separator: " ")
+        let end = paragraph.reduce(start) { max($0, $1.range.end) }
+        let range = CMTimeRange(start: start, end: end)
+        flushedCount = paragraph.endIndex
+        let isOriginal = language.languageCode == targetLanguage.languageCode
+        let block = Block(language: language, range: range, source: text, stage: isOriginal ? .original : .translating)
+        let position = blocks.last.map { start < $0.range.start } == true
+            ? blocks.firstIndex { start < $0.range.start } ?? blocks.endIndex : blocks.endIndex
+        blocks.insert(block, at: position)
+        guard !isOriginal else { return }
+        pendingTranslations += 1
+
+        // 대다수 문단은 제자리에 있다. 늦은 다른 언어 결과가 앞에 들어온 경우에만 ID를 다시 찾는다.
+        func currentIndex() -> Int? {
+            guard self.sessionID == sessionID, !Task.isCancelled else { return nil }
+            if blocks[position].id == block.id { return position }
+            return blocks[position...].firstIndex { $0.id == block.id }
         }
-        blocks.append(Block(source: text))
-        let index = blocks.count - 1
 
         // 1차 번역은 앞 문단의 1차 번역만 기다리고, 후보정은 앞 문단의 후보정을 기다린다.
         // 외부 모델이 느려도 다음 문단의 1차 번역이 밀리지 않는다.
         let previousTranslation = translationTask
         let translation = Task<String?, Never> {
             _ = await previousTranslation?.value
-            // 전사 보정이 켜져 있으면 보정본으로 번역한다. 보정이 실패하면 원문 그대로 번역한다.
+            guard let startIndex = currentIndex() else { return nil }
+            // 전사 보정에 실패하면 원전사 그대로 번역한다.
             var source = text
             if UserDefaults.standard.bool(forKey: SettingsKey.correctEnabled) {
-                let context = index > 0 ? blocks[index - 1] : nil
+                let context = startIndex > 0 ? blocks[startIndex - 1] : nil
                 let corrected = try? await Translator.correct(
                     source: text,
                     previous: context.map { $0.corrected ?? $0.source },
                     language: language,
                     settings: RefineSettings.current(.correct)
                 )
+                guard let index = currentIndex() else { return nil }
                 if let corrected, !corrected.isEmpty {
                     blocks[index].corrected = corrected
                     source = corrected
                 }
             }
-            let draft: String
             do {
-                draft = try await Translator.translate(source, from: language, to: targetLanguage)
-            } catch {
-                blocks[index].translation = "번역 실패: \(error.localizedDescription)"
+                let draft = try await Translator.translate(source, from: language, to: targetLanguage)
+                guard let index = currentIndex() else { return nil }
+                blocks[index].draft = draft
                 blocks[index].stage = .draft
+                return draft
+            } catch {
+                if let index = currentIndex() {
+                    blocks[index].stage = .failed(error.localizedDescription)
+                }
                 return nil
             }
-            blocks[index].translation = draft
-            blocks[index].stage = .draft
-            return draft
         }
         translationTask = translation
 
         let previousRefine = refineTask
         refineTask = Task {
+            defer { if self.sessionID == sessionID { pendingTranslations -= 1 } }
             await previousRefine?.value
-            guard let draft = await translation.value else { return }
+            guard let draft = await translation.value, let index = currentIndex() else { return }
             let context = index > 0 ? blocks[index - 1] : nil
             let refined = try? await Translator.refine(
                 source: blocks[index].corrected ?? text,
@@ -279,8 +352,8 @@ final class SessionModel {
                 target: targetLanguage,
                 settings: RefineSettings.current()
             )
-            if let refined, !refined.isEmpty {
-                blocks[index].translation = refined
+            if let index = currentIndex(), let refined, !refined.isEmpty {
+                blocks[index].refined = refined
                 blocks[index].stage = .refined
             }
         }
