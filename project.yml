@@ -33,6 +33,7 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSMicrophoneUsageDescription: 말한 내용을 전사하고 번역하기 위해 마이크를 사용합니다.
+        NSAudioCaptureUsageDescription: 사용자가 선택한 실행 중인 앱의 재생 오디오만 실시간으로 전사하고 번역합니다.
         NSLocalNetworkUsageDescription: 같은 네트워크의 LLM 서버로 후보정 요청을 보내기 위해 로컬 네트워크를 사용합니다.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true

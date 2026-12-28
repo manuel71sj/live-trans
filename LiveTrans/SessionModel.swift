@@ -65,6 +65,11 @@ final class SessionModel {
     private(set) var status = ""
     private(set) var isRunning = false
     private(set) var isBusy = false
+    #if os(macOS)
+    private(set) var runningApp: AppAudioTarget?
+    private(set) var isWaitingForAppAudio = false
+    private var appAudioMonitor: Task<Void, Never>?
+    #endif
 
     private let transcriber = Transcriber()
     /// 현재 입력에서 확정된 결과. 앞의 flushedCount개는 이미 블록으로 나갔다.
@@ -88,14 +93,13 @@ final class SessionModel {
     private var secondaryLocale: Locale?
     private var targetLanguage: Locale.Language?
 
-    /// inputDevice가 nil이면 시스템 기본 입력 장치로 듣는다.
-    /// secondary가 있으면 그 언어로도 함께 받아 적는다.
-    func start(locale: Locale, secondary: Locale?, target: Locale.Language, inputDevice: InputDeviceID?) async {
+    /// 마이크 장치가 nil이면 시스템 기본 입력을 쓴다. 보조 언어가 있으면 같은 입력으로 함께 받아 적는다.
+    func start(locale: Locale, secondary: Locale?, target: Locale.Language, source: Transcriber.Source) async {
         guard !isBusy, !isRunning else { return }
         isBusy = true
         defer { isBusy = false }
 
-        guard await AVAudioApplication.requestRecordPermission() else {
+        if case .microphone = source, !(await AVAudioApplication.requestRecordPermission()) {
             #if os(macOS)
             status = "마이크 권한이 없습니다. 시스템 설정 > 개인정보 보호 및 보안 > 마이크에서 허용해 주세요."
             #else
@@ -103,16 +107,16 @@ final class SessionModel {
             #endif
             return
         }
-        await openInput(locale: locale, secondary: secondary, target: target, inputDevice: inputDevice, newSession: true)
+        await openInput(locale: locale, secondary: secondary, target: target, source: source, newSession: true)
     }
 
     private func openInput(
-        locale: Locale, secondary: Locale?, target: Locale.Language, inputDevice: InputDeviceID?, newSession: Bool
+        locale: Locale, secondary: Locale?, target: Locale.Language, source: Transcriber.Source, newSession: Bool
     ) async {
         status = "음성 모델 준비 중…"
         do {
             try Task.checkCancellation()
-            let results = try await transcriber.start(locale: locale, secondary: secondary, inputDevice: inputDevice)
+            let results = try await transcriber.start(locale: locale, secondary: secondary, source: source)
             if Task.isCancelled {
                 try await transcriber.stop()
                 status = ""
@@ -139,16 +143,23 @@ final class SessionModel {
             secondaryVolatile = ""
             status = ""
             isRunning = true
+            #if os(macOS)
+            if case .app(let app) = source {
+                runningApp = app
+                isWaitingForAppAudio = true
+                monitorAppAudio(app)
+            }
+            #endif
             resultsTasks = results.enumerated().map { index, sequence in
-                Task {
+                Task { [weak self] in
                     do {
                         for try await result in sequence {
-                            guard !Task.isCancelled else { break }
+                            guard !Task.isCancelled, let self else { break }
                             receive(result, isSecondary: index == 1)
                             restartSilenceTimer()
                         }
                     } catch {
-                        status = error.localizedDescription
+                        self?.status = error.localizedDescription
                     }
                 }
             }
@@ -162,18 +173,69 @@ final class SessionModel {
     #if os(macOS)
     /// 입력만 다시 열고 같은 회의의 문단과 시간축을 유지한다.
     func switchInput(to inputDevice: AudioDeviceID?) async {
-        guard !isBusy, isRunning, let locale, let targetLanguage else { return }
+        guard !isBusy, isRunning, runningApp == nil, let locale, let targetLanguage else { return }
         isBusy = true
         defer { isBusy = false }
         await finishCapture()
-        await openInput(locale: locale, secondary: secondaryLocale, target: targetLanguage, inputDevice: inputDevice, newSession: false)
+        await openInput(locale: locale, secondary: secondaryLocale, target: targetLanguage, source: .microphone(inputDevice), newSession: false)
+    }
+
+    private func monitorAppAudio(_ app: AppAudioTarget) {
+        appAudioMonitor = Task { [weak self] in
+            let appClosed = "\(app.name) 앱이 종료되어 듣기를 중지했습니다."
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(350))
+                guard !Task.isCancelled, let self else { return }
+                let event: Transcriber.AppAudioEvent
+                do {
+                    guard let current = try transcriber.pollAppAudio() else { return }
+                    event = current
+                } catch {
+                    let notice = transcriber.appAudioState == .appClosed ? appClosed
+                        : "출력 장치가 바뀐 뒤 \(app.name) 오디오에 다시 연결하지 못했습니다. \(error.localizedDescription)"
+                    await stopCapture(appAudioNotice: notice)
+                    return
+                }
+                guard case .capture(let state) = event else {
+                    if case .conversionFailed(let error) = event {
+                        await stopCapture(appAudioNotice: "\(app.name) 오디오를 전사 형식으로 바꾸지 못했습니다. \(error)")
+                    }
+                    return
+                }
+                switch state {
+                case .waitingForSound, .receiving:
+                    let waiting = state == .waitingForSound
+                    if isWaitingForAppAudio != waiting { isWaitingForAppAudio = waiting }
+                case .outputChanged:
+                    isWaitingForAppAudio = true
+                    status = "출력 장치가 바뀌어 \(app.name) 오디오에 다시 연결했습니다."
+                case .appClosed:
+                    await stopCapture(appAudioNotice: appClosed)
+                    return
+                case .interrupted:
+                    await stopCapture(appAudioNotice: "\(app.name) 오디오 입력이 끊겨 듣기를 중지했습니다.")
+                    return
+                }
+            }
+        }
     }
     #endif
 
     func stop() async {
+        await stopCapture()
+    }
+
+    private func stopCapture(appAudioNotice: String? = nil) async {
         guard !isBusy, isRunning else { return }
         isBusy = true
         defer { isBusy = false }
+        #if os(macOS)
+        // 직접 중지할 때 감시를 먼저 끊되, 감시에서 중지를 시작했다면 결과 확정 작업을 취소하지 않는다.
+        if appAudioNotice == nil { appAudioMonitor?.cancel() }
+        appAudioMonitor = nil
+        #endif
+        // 결과 확정에서 오류가 나면 중지 안내보다 먼저 보여 준다.
+        if let appAudioNotice { status = appAudioNotice }
         await finishCapture()
     }
 
@@ -193,6 +255,10 @@ final class SessionModel {
         flushPending()
         primaryVolatile = ""
         secondaryVolatile = ""
+        #if os(macOS)
+        runningApp = nil
+        isWaitingForAppAudio = false
+        #endif
         isRunning = false
     }
 

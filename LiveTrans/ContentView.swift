@@ -2,6 +2,10 @@ import Speech
 import SwiftUI
 import Translation
 
+#if os(macOS)
+import AppKit
+#endif
+
 struct ContentView: View {
     @State private var sourceLocales: [Locale] = []
     @State private var targetLanguages: [Locale.Language] = []
@@ -24,11 +28,13 @@ struct ContentView: View {
     @AppStorage(SettingsKey.fontSize) private var fontSize = 15.0
     #if os(macOS)
     @AppStorage(SettingsKey.inputDeviceUID) private var inputDeviceUID = ""
-    /// 듣는 중일 때 시작하면서 실제로 연 입력 장치
+    @State private var selectedApp: AppAudioTarget?
+    /// 마이크로 듣는 중일 때 시작하면서 실제로 연 입력 장치
     @State private var runningInput: AudioInputDevice?
     /// 멈춰 있을 때 다음 시작에 쓸 입력 장치
     @State private var nextInput: AudioInputDevice?
     @State private var inputSwitchTask: Task<Void, Never>?
+    @State private var captureAction: Task<Void, Never>?
     #endif
 
     /// 스크롤 추적용: 내용 높이와, 그 시점에 맨 아래를 보고 있었는지
@@ -80,6 +86,13 @@ struct ContentView: View {
             }
             #endif
             ToolbarItemGroup(placement: .primaryAction) {
+                #if os(macOS)
+                AudioSourceMenu(
+                    selectedAppID: selectedApp?.id,
+                    isEnabled: !model.isBusy && !model.isRunning,
+                    select: { selectedApp = $0 }
+                )
+                #endif
                 Button {
                     #if os(macOS)
                     NSPasteboard.general.clearContents()
@@ -93,20 +106,15 @@ struct ContentView: View {
                 }
                 .disabled(allSourceText.isEmpty)
                 Button {
-                    Task {
-                        if model.isRunning {
-                            await model.stop()
-                        } else if let sourceLocale, let targetLanguage {
-                            #if os(macOS)
-                            // 저장된 장치가 지금 연결돼 있지 않으면 시스템 기본 입력 장치로 듣는다.
-                            let device = selectedInput
-                            runningInput = device ?? AudioInputDevices.systemDefault()
-                            await model.start(locale: sourceLocale, secondary: secondaryLocale, target: targetLanguage, inputDevice: device?.id)
-                            #else
-                            await model.start(locale: sourceLocale, secondary: secondaryLocale, target: targetLanguage, inputDevice: nil)
-                            #endif
-                        }
+                    #if os(macOS)
+                    guard captureAction == nil else { return }
+                    captureAction = Task {
+                        defer { captureAction = nil }
+                        await toggleCapture()
                     }
+                    #else
+                    Task { await toggleCapture() }
+                    #endif
                 } label: {
                     Label(model.isRunning ? "중지" : "시작", systemImage: model.isRunning ? "stop.fill" : "record.circle")
                         .labelStyle(.titleAndIcon)
@@ -155,9 +163,21 @@ struct ContentView: View {
             downloadSource = required.source
         }
         #if os(macOS)
+        .onDisappear {
+            let action = captureAction
+            let switching = inputSwitchTask
+            action?.cancel()
+            switching?.cancel()
+            Task {
+                // 시작이나 입력 전환 중 닫혀도 해당 작업과 중지를 겹쳐 실행하지 않는다.
+                await action?.value
+                await switching?.value
+                await model.stop()
+            }
+        }
         // 한 번에 한 장치만 열고, 전환 중 선택이 바뀌면 최신 설정을 이어서 반영한다.
         .onChange(of: inputDeviceUID) {
-            guard model.isRunning, !model.isBusy, inputSwitchTask == nil else { return }
+            guard model.isRunning, model.runningApp == nil, !model.isBusy, inputSwitchTask == nil else { return }
             inputSwitchTask = Task {
                 defer { inputSwitchTask = nil }
                 var appliedSelection: String
@@ -167,7 +187,7 @@ struct ContentView: View {
                     let input = device ?? AudioInputDevices.systemDefault()
                     await model.switchInput(to: device?.id)
                     runningInput = model.isRunning ? input : nil
-                } while model.isRunning && appliedSelection != inputDeviceUID
+                } while !Task.isCancelled && model.isRunning && appliedSelection != inputDeviceUID
             }
         }
         // 설정을 바꾸거나 장치가 연결·분리되거나 시스템 기본 입력이 바뀌면 다시 고른다.
@@ -182,6 +202,26 @@ struct ContentView: View {
             // 시스템 다운로드 시트를 띄운다. 사용자가 취소해도 상태를 다시 확인한다.
             try? await session.prepareTranslation()
             await finishDownload()
+        }
+    }
+
+    private func toggleCapture() async {
+        guard !Task.isCancelled else { return }
+        if model.isRunning {
+            await model.stop()
+        } else if let sourceLocale, let targetLanguage {
+            #if os(macOS)
+            if let selectedApp {
+                await model.start(locale: sourceLocale, secondary: secondaryLocale, target: targetLanguage, source: .app(selectedApp))
+            } else {
+                // 저장된 장치가 지금 연결돼 있지 않으면 시스템 기본 입력 장치로 듣는다.
+                let device = selectedInput
+                await model.start(locale: sourceLocale, secondary: secondaryLocale, target: targetLanguage, source: .microphone(device?.id))
+                if model.isRunning { runningInput = device ?? AudioInputDevices.systemDefault() }
+            }
+            #else
+            await model.start(locale: sourceLocale, secondary: secondaryLocale, target: targetLanguage, source: .microphone(nil))
+            #endif
         }
     }
 
@@ -337,7 +377,7 @@ struct ContentView: View {
             }
             .font(sourceFont)
             .lineSpacing(5),
-            target: Text(model.isRunning ? "듣는 중" : "")
+            target: Text(liveStatus)
                 .font(Typography.label)
                 .foregroundStyle(Palette.onAir)
         )
@@ -354,6 +394,16 @@ struct ContentView: View {
                     .padding(.top, 15)
             }
         }
+    }
+
+    private var liveStatus: String {
+        guard model.isRunning else { return "" }
+        #if os(macOS)
+        if model.isWaitingForAppAudio {
+            return "앱 재생 대기 중 · 재생 중이라면 시스템 오디오 녹음 권한을 확인하세요."
+        }
+        #endif
+        return "듣는 중"
     }
 
     /// 시작 전에도 실제 화면과 같은 2열 첫 줄 자리에 무엇이 쌓일지 적어 둔다.
@@ -423,7 +473,10 @@ struct ContentView: View {
     @ViewBuilder
     private var footerNotices: some View {
         #if os(macOS)
-        if let currentInput {
+        if let app = model.isRunning ? model.runningApp : selectedApp {
+            Label(app.name, systemImage: "waveform")
+                .help("앱 오디오: \(app.name) (\(app.id))")
+        } else if let currentInput {
             Label(currentInput.name, systemImage: "mic")
                 .help("입력 장치")
         }
@@ -520,6 +573,78 @@ struct ContentView: View {
         Self.displayLocale.localizedString(forIdentifier: language.minimalIdentifier) ?? language.minimalIdentifier
     }
 }
+
+#if os(macOS)
+/// 메뉴를 열 때마다 지금 고를 수 있는 앱을 표시한다.
+private struct AudioSourceMenu: NSViewRepresentable {
+    let selectedAppID: String?
+    let isEnabled: Bool
+    let select: (AppAudioTarget?) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(selectedAppID: selectedAppID, select: select)
+    }
+
+    func makeNSView(context: Context) -> NSPopUpButton {
+        let button = NSPopUpButton(frame: .zero, pullsDown: true)
+        button.addItem(withTitle: "오디오 입력")
+        button.menu?.autoenablesItems = false
+        button.menu?.delegate = context.coordinator
+        return button
+    }
+
+    func updateNSView(_ button: NSPopUpButton, context: Context) {
+        button.isEnabled = isEnabled
+        context.coordinator.selectedAppID = selectedAppID
+        context.coordinator.select = select
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSMenuDelegate {
+        var selectedAppID: String?
+        var select: (AppAudioTarget?) -> Void
+
+        init(selectedAppID: String?, select: @escaping (AppAudioTarget?) -> Void) {
+            self.selectedAppID = selectedAppID
+            self.select = select
+        }
+
+        func menuNeedsUpdate(_ menu: NSMenu) {
+            // 첫 행은 pull-down 버튼에 표시할 제목으로 남겨 둔다.
+            while menu.numberOfItems > 1 { menu.removeItem(at: 1) }
+            let microphone = NSMenuItem(title: "마이크", action: #selector(selectMicrophone), keyEquivalent: "")
+            microphone.target = self
+            microphone.state = selectedAppID == nil ? .on : .off
+            menu.addItem(microphone)
+            menu.addItem(.separator())
+
+            let apps = AppAudioTarget.available()
+            let nameCounts = Dictionary(apps.lazy.map { ($0.name, 1) }, uniquingKeysWith: +)
+            for app in apps {
+                let title = nameCounts[app.name] == 1 ? app.name : "\(app.name) (\(app.id))"
+                let item = NSMenuItem(title: title, action: #selector(selectApp(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = app
+                item.state = app.id == selectedAppID ? .on : .off
+                menu.addItem(item)
+            }
+            if apps.isEmpty {
+                let item = NSMenuItem(title: "실행 중인 앱이 없습니다", action: nil, keyEquivalent: "")
+                item.isEnabled = false
+                menu.addItem(item)
+            }
+        }
+
+        @objc private func selectMicrophone() {
+            select(nil)
+        }
+
+        @objc private func selectApp(_ item: NSMenuItem) {
+            if let app = item.representedObject as? AppAudioTarget { select(app) }
+        }
+    }
+}
+#endif
 
 /// design-system/livetrans/MASTER.md: 제목은 세리프, 본문은 산세리프(번역이 한 단계 크다).
 private enum Typography {
