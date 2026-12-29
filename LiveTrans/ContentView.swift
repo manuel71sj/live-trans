@@ -121,52 +121,65 @@ struct ContentView: View {
                 .help("현재 회의 검색 (⌘F)")
                 .keyboardShortcut("f")
                 Menu {
-                    Button("자막 가져오기", systemImage: "captions.bubble") { fileImport = .subtitle }
-                    Button("오디오 파일 전사", systemImage: "waveform") { fileImport = .audio }
+                    Section("가져오기") {
+                        Button("자막 가져오기", systemImage: "captions.bubble") { fileImport = .subtitle }
+                            .disabled(sourceLocale == nil || targetLanguage == nil)
+                        Button("오디오 파일 전사", systemImage: "waveform") { fileImport = .audio }
+                            .disabled(sourceLocale == nil || targetLanguage == nil)
+                    }
+                    Section("녹음") {
+                        Toggle("이번 회의 녹음 보관", isOn: $recordNextMeeting)
+                            .disabled(model.isRunning || model.isBusy)
+                        Button("녹음 이력", systemImage: "waveform.circle") { showsRecordings = true }
+                    }
+                    Section("회의 기록") {
+                        Button("회의 메모", systemImage: "note.text") {
+                            if let id = model.sessionID { meetingEditor = .notes(id) }
+                        }
+                        .disabled(model.sessionID == nil)
+                        Button("요약·회의록", systemImage: "doc.text") {
+                            if let id = model.sessionID { meetingEditor = .drafts(id) }
+                        }
+                        .disabled(model.sessionID == nil)
+                        Button("Markdown 내보내기", systemImage: "square.and.arrow.up") {
+                            if let id = model.sessionID { meetingEditor = .export(id) }
+                        }
+                        .disabled(model.sessionID == nil)
+                    }
                 } label: {
-                    Label("파일 가져오기", systemImage: "square.and.arrow.down")
+                    Label("회의 도구", systemImage: "ellipsis.circle")
                         .labelStyle(.iconOnly)
                 }
-                .help("파일 가져오기")
-                .disabled(sourceLocale == nil || targetLanguage == nil)
-                Menu {
-                    Toggle("이번 회의 녹음 보관", isOn: $recordNextMeeting)
-                        .disabled(model.isRunning || model.isBusy)
-                    Button("녹음 이력", systemImage: "waveform") { showsRecordings = true }
-                } label: {
-                    Label("녹음", systemImage: "record.circle")
-                        .labelStyle(.iconOnly)
-                }
-                .help("녹음")
-                Button {
-                    if let id = model.sessionID { meetingEditor = .notes(id) }
-                } label: {
-                    Label("회의 메모", systemImage: "note.text")
-                        .labelStyle(.iconOnly)
-                }
-                .help("회의 메모")
-                .disabled(model.sessionID == nil)
-                Button {
-                    if let id = model.sessionID { meetingEditor = .drafts(id) }
-                } label: {
-                    Label("요약·회의록", systemImage: "doc.text")
-                        .labelStyle(.iconOnly)
-                }
-                .help("요약·회의록")
-                .disabled(model.sessionID == nil)
-                Button {
-                    if let id = model.sessionID { meetingEditor = .export(id) }
-                } label: {
-                    Label("Markdown 내보내기", systemImage: "square.and.arrow.up")
-                        .labelStyle(.iconOnly)
-                }
-                .help("Markdown 내보내기")
-                .disabled(model.sessionID == nil)
+                .help("회의 도구")
                 Button(action: showFloatingTranslation) {
                     Label("플로팅 번역", systemImage: "macwindow.on.rectangle")
                         .labelStyle(.iconOnly)
                 }
                 .help("플로팅 번역")
+            }
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(allSourceText, forType: .string)
+                } label: {
+                    Label("원문 복사", systemImage: "doc.on.doc")
+                        .labelStyle(.iconOnly)
+                }
+                .help("원문 복사")
+                .disabled(allSourceText.isEmpty)
+                Button {
+                    guard captureAction == nil else { return }
+                    captureAction = Task {
+                        defer { captureAction = nil }
+                        await toggleCapture()
+                    }
+                } label: {
+                    Label(model.isRunning ? "중지" : "시작", systemImage: model.isRunning ? "stop.fill" : "record.circle")
+                        .labelStyle(.titleAndIcon)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(model.isRunning ? Palette.onAir : Palette.primary)
+                .disabled(model.isBusy || (!model.isRunning && pairStatus != .installed))
             }
             #else
             // iPhone 세로 폭에는 Picker 세 개가 들어가지 않아 메뉴 하나로 묶는다.
@@ -176,9 +189,7 @@ struct ContentView: View {
                         .pickerStyle(.menu)
                 }
             }
-            #endif
             ToolbarItemGroup(placement: .primaryAction) {
-                #if os(iOS)
                 Button {
                     showsMeetingSearch = true
                 } label: {
@@ -187,65 +198,42 @@ struct ContentView: View {
                 }
                 .keyboardShortcut("f")
                 Menu {
+                    Button("원문 복사", systemImage: "doc.on.doc") {
+                        UIPasteboard.general.string = allSourceText
+                    }
+                    .disabled(allSourceText.isEmpty)
+                    Divider()
                     Button("자막 가져오기", systemImage: "captions.bubble") { fileImport = .subtitle }
+                        .disabled(sourceLocale == nil || targetLanguage == nil)
                     Button("오디오 파일 전사", systemImage: "waveform") { fileImport = .audio }
-                } label: {
-                    Label("파일 가져오기", systemImage: "square.and.arrow.down")
-                        .labelStyle(.iconOnly)
-                }
-                .disabled(sourceLocale == nil || targetLanguage == nil)
-                Menu {
+                        .disabled(sourceLocale == nil || targetLanguage == nil)
+                    Divider()
                     Toggle("이번 회의 녹음 보관", isOn: $recordNextMeeting)
                         .disabled(model.isRunning || model.isBusy)
-                    Button("녹음 이력", systemImage: "waveform") { showsRecordings = true }
-                } label: {
-                    Label("녹음", systemImage: "record.circle")
-                        .labelStyle(.iconOnly)
-                }
-                Button {
-                    if let id = model.sessionID { meetingEditor = .notes(id) }
-                } label: {
-                    Label("회의 메모", systemImage: "note.text")
-                        .labelStyle(.iconOnly)
-                }
-                .disabled(model.sessionID == nil)
-                Button {
-                    if let id = model.sessionID { meetingEditor = .drafts(id) }
-                } label: {
-                    Label("요약·회의록", systemImage: "doc.text")
-                        .labelStyle(.iconOnly)
-                }
-                .disabled(model.sessionID == nil)
-                Button {
-                    if let id = model.sessionID { meetingEditor = .export(id) }
-                } label: {
-                    Label("Markdown 내보내기", systemImage: "square.and.arrow.up")
-                        .labelStyle(.iconOnly)
-                }
-                .disabled(model.sessionID == nil)
-                #endif
-                Button {
-                    #if os(macOS)
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(allSourceText, forType: .string)
-                    #else
-                    UIPasteboard.general.string = allSourceText
-                    #endif
-                } label: {
-                    Label("원문 복사", systemImage: "doc.on.doc")
-                        .labelStyle(.titleAndIcon)
-                }
-                .disabled(allSourceText.isEmpty)
-                Button {
-                    #if os(macOS)
-                    guard captureAction == nil else { return }
-                    captureAction = Task {
-                        defer { captureAction = nil }
-                        await toggleCapture()
+                    Button("녹음 이력", systemImage: "waveform.circle") { showsRecordings = true }
+                    Divider()
+                    Button("회의 메모", systemImage: "note.text") {
+                        if let id = model.sessionID { meetingEditor = .notes(id) }
                     }
-                    #else
+                    .disabled(model.sessionID == nil)
+                    Button("요약·회의록", systemImage: "doc.text") {
+                        if let id = model.sessionID { meetingEditor = .drafts(id) }
+                    }
+                    .disabled(model.sessionID == nil)
+                    Button("Markdown 내보내기", systemImage: "square.and.arrow.up") {
+                        if let id = model.sessionID { meetingEditor = .export(id) }
+                    }
+                    .disabled(model.sessionID == nil)
+                    Divider()
+                    Button("설정", systemImage: "gearshape") {
+                        showsSettings = true
+                    }
+                } label: {
+                    Label("회의 도구", systemImage: "ellipsis.circle")
+                        .labelStyle(.iconOnly)
+                }
+                Button {
                     Task { await toggleCapture() }
-                    #endif
                 } label: {
                     Label(model.isRunning ? "중지" : "시작", systemImage: model.isRunning ? "stop.fill" : "record.circle")
                         .labelStyle(.titleAndIcon)
@@ -253,14 +241,8 @@ struct ContentView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(model.isRunning ? Palette.onAir : Palette.primary)
                 .disabled(model.isBusy || (!model.isRunning && pairStatus != .installed))
-                #if os(iOS)
-                Button {
-                    showsSettings = true
-                } label: {
-                    Label("설정", systemImage: "gearshape")
-                }
-                #endif
             }
+            #endif
         }
         .toolbar(removing: .title)
         .sheet(isPresented: $showsMeetingSearch, onDismiss: revealParagraphDestination) {
