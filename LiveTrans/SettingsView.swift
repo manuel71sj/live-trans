@@ -221,7 +221,7 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Section("화면") {
+            Section {
                 Picker("테마", selection: $theme) {
                     ForEach(Theme.allCases, id: \.self) { theme in
                         Text(theme.label).tag(theme)
@@ -236,12 +236,16 @@ struct SettingsView: View {
                 }
                 LabeledContent("글자 크기") {
                     Text("원문 \(Int(fontSize))pt · 번역 \(Int(fontSize) + 2)pt")
+                        .monospacedDigit()
+                        .foregroundStyle(Palette.mutedForeground)
                     Stepper("글자 크기", value: $fontSize, in: 11...32, step: 1)
                         .labelsHidden()
                 }
+            } header: {
+                editorialSectionHeader("화면")
             }
             #if os(macOS)
-            Section("오디오") {
+            Section {
                 Picker("입력 장치", selection: $inputDeviceUID) {
                     Text("시스템 기본").tag("")
                     Divider()
@@ -249,27 +253,38 @@ struct SettingsView: View {
                         Text(device.name).tag(device.uid)
                     }
                 }
+            } header: {
+                editorialSectionHeader("오디오")
             }
             #endif
-            Section("전사 보정") {
+            Section {
                 Toggle("AI로 전사 보정", isOn: $correctEnabled)
                 if correctEnabled {
                     LLMSettingsFields(keys: .correct)
                 }
+            } header: {
+                editorialSectionHeader("전사 보정")
             }
-            Section("후보정") {
+            Section {
                 LLMSettingsFields(keys: .refine)
+            } header: {
+                editorialSectionHeader("후보정")
             }
-            Section("용어집") {
+            Section {
                 Button("용어집 편집…") { showsGlossary = true }
+            } header: {
+                editorialSectionHeader("용어집")
             }
-            Section("회의 작업용 모델") {
+            Section {
                 LLMSettingsFields(keys: .meeting)
                 Text("전사 보정·후보정의 제공자와 별도로 설정합니다. 외부 모델은 요청할 때마다 전송 범위를 확인합니다.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Palette.mutedForeground)
+            } header: {
+                editorialSectionHeader("회의 작업용 모델")
             }
         }
         .formStyle(.grouped)
+        .editorialSheetChrome()
         .sheet(isPresented: $showsGlossary) {
             GlossaryEditor(entries: Glossary.entries(from: glossaryData)) { data in
                 glossaryData = data
@@ -302,7 +317,7 @@ private struct GlossaryEditor: View {
             Form {
                 Section {
                     Text("현재 문단과 일치한 용어만 기존 보정에 사용합니다. 외부 제공자가 설정되어 있으면 관련 표기가 그 서버로 전송될 수 있습니다.")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Palette.mutedForeground)
                     Button("용어 추가", systemImage: "plus") { entries.append(GlossaryEntry()) }
                 }
                 ForEach($entries) { $entry in
@@ -317,6 +332,7 @@ private struct GlossaryEditor: View {
                 }
             }
             .formStyle(.grouped)
+            .editorialSheetChrome()
             .navigationTitle("용어집")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -416,6 +432,8 @@ private struct LLMSettingsFields: View {
                     TextField("Base URL", text: $localBaseURL, prompt: Text("http://192.168.0.10:8000/v1"))
                         #if os(iOS)
                         // iOS 키보드가 첫 글자를 대문자로 바꾸고 자동 수정해 주소가 달라지지 않게 한다.
+                        .keyboardType(.URL)
+                        .textContentType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         #endif
@@ -445,10 +463,10 @@ private struct LLMSettingsFields: View {
                 }
                 SecureField(provider == .local ? "API 키 (선택)" : "API 키", text: keyEntry)
                     .disabled(account == nil)
-                if let keySaveError { Text(keySaveError).foregroundStyle(.red) }
+                if let keySaveError { Text(keySaveError).foregroundStyle(Palette.onAir) }
                 if provider == .local {
                     Text("키는 입력한 Base URL에만 적용됩니다. 이전 공용 로컬 키는 다시 입력하세요.")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Palette.mutedForeground)
                 }
             }
         }

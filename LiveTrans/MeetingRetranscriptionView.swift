@@ -40,20 +40,20 @@ struct MeetingRetranscriptionView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("재전사 설정") {
+                Section {
                     LabeledContent("보관 사본", value: meeting.entry.title)
                     Text("이 기기에 보관된 녹음을 한 언어로 다시 전사합니다. 채택한 문단만 이 사본에서 수정되며, 최초 전사와 시간은 유지됩니다. 다른 언어의 기존 번역은 전사 변경 전 번역으로 표시됩니다.")
                         .font(.callout)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Palette.mutedForeground)
                     if hasMixedLanguages {
                         Text("이 보관 사본에는 여러 원문 언어가 있습니다. 이번 재전사에 사용할 언어를 하나 선택하세요.")
                             .font(.callout)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Palette.mutedForeground)
                     }
                     if let locales {
                         if locales.isEmpty {
                             Text("이 기기에서 지원하는 전사 언어가 없습니다.")
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Palette.mutedForeground)
                         } else {
                             Picker("원문 언어", selection: $sourceLocale) {
                                 Text("언어 선택").tag(Locale?.none)
@@ -77,16 +77,19 @@ struct MeetingRetranscriptionView: View {
                             .disabled(sourceLocale == nil || isRecordingUnavailable)
                     }
                     if isRecordingUnavailable {
-                        Text(Self.missingAudioMessage).foregroundStyle(.secondary)
+                        Text(Self.missingAudioMessage).foregroundStyle(Palette.onAir)
                     } else if let message {
-                        Text(message).foregroundStyle(.secondary)
+                        Text(message).foregroundStyle(Palette.mutedForeground)
                     }
+                } header: {
+                    editorialSectionHeader("재전사 설정")
                 }
                 if let draft, !isRecordingUnavailable {
                     review(draft)
                 }
             }
             .formStyle(.grouped)
+            .editorialSheetChrome()
             .navigationTitle("녹음 재전사")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -120,16 +123,26 @@ struct MeetingRetranscriptionView: View {
     @ViewBuilder
     private func review(_ draft: MeetingRetranscription.Draft) -> some View {
         if !draft.changes.isEmpty {
-            Section("검토 및 채택") {
+            Section {
                 Text("현재 문구와 재전사 제안을 비교한 뒤 바꿀 문단만 선택하세요.")
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Palette.mutedForeground)
                 Button("선택한 문단 채택") { apply(draft) }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Palette.primary)
                     .disabled(selected.isEmpty || work != nil)
                 Button("제안 거절", role: .cancel) { discardDraft(); dismiss() }
                     .disabled(work != nil)
+            } header: {
+                HStack(spacing: 8) {
+                    Text("검토 및 채택")
+                        .font(Typography.heading(size: 12))
+                        .foregroundStyle(Palette.mutedForeground)
+                    Text("재전사 초안")
+                        .editorialStatusBadge(color: Palette.draft)
+                }
             }
-            Section("변경 제안") {
+            Section {
                 ForEach(draft.changes, id: \.id) { change in
                     VStack(alignment: .leading, spacing: 8) {
                         Toggle(isOn: selection(for: change.id)) {
@@ -147,17 +160,21 @@ struct MeetingRetranscriptionView: View {
                         .textSelection(.enabled)
                     }
                 }
+            } header: {
+                editorialSectionHeader("변경 제안")
             }
         }
         if !draft.unmatched.isEmpty {
-            Section("연결되지 않은 발화 (참고용)") {
+            Section {
                 Text("기존 문단의 경계를 넘거나 일부만 다시 인식된 발화는 채택할 수 없습니다.")
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Palette.mutedForeground)
                 ForEach(draft.unmatched, id: \.id) { passage in
                     transcript(timeRange(passage.startSeconds, passage.endSeconds), passage.text)
                         .textSelection(.enabled)
                 }
+            } header: {
+                editorialSectionHeader("연결되지 않은 발화 (참고용)")
             }
         }
     }
@@ -173,7 +190,7 @@ struct MeetingRetranscriptionView: View {
 
     private func transcript(_ label: String, _ text: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text(label).font(Typography.meta).foregroundStyle(Palette.mutedForeground)
             Text(verbatim: text).fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)

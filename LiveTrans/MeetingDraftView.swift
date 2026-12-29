@@ -89,26 +89,35 @@ struct MeetingDraftView: View {
                 draftSections(model.meetingDrafts[editor.kind] ?? MeetingDraft(), editor: editor)
             } else if let proposal = model.meetingProposals[editor.kind] {
                 Section {
-                    Button("제안 채택") {
-                        if model.meetingDrafts[editor.kind]?.items.isEmpty == false {
-                            adoption = editor
-                        } else {
-                            adopt(editor)
+                    HStack(spacing: 8) {
+                        Text("AI 제안")
+                            .editorialStatusBadge(color: Palette.draft)
+                        Spacer(minLength: 8)
+                        Button("제안 채택") {
+                            if model.meetingDrafts[editor.kind]?.items.isEmpty == false {
+                                adoption = editor
+                            } else {
+                                adopt(editor)
+                            }
                         }
+                        .buttonStyle(.borderedProminent)
+                        .tint(Palette.primary)
+                        .disabled(generating || proposal.items.isEmpty)
                     }
-                    .disabled(generating || proposal.items.isEmpty)
                 } footer: {
                     Text("제안은 따로 편집할 수 있습니다. 채택하기 전까지 편집본은 바뀌지 않습니다.")
+                        .foregroundStyle(Palette.mutedForeground)
                 }
                 draftSections(proposal, editor: editor)
             } else if !generating {
                 Section {
                     Text("아직 제안이 없습니다. 제안을 생성하거나 편집본에서 직접 작성하세요.")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Palette.mutedForeground)
                 }
             }
         }
         .formStyle(.grouped)
+        .editorialSheetChrome()
     }
 
     @ViewBuilder
@@ -123,13 +132,13 @@ struct MeetingDraftView: View {
                 if model.blocks.isEmpty {
                     Text("근거로 사용할 전사 문단이 생기면 제안을 생성할 수 있습니다.")
                         .font(.callout)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Palette.mutedForeground)
                 }
             }
             if let failure = failures[kind] {
                 Text("생성 실패: \(failure)")
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Palette.draft)
             }
         }
     }
@@ -140,7 +149,7 @@ struct MeetingDraftView: View {
 
     private func draftSections(_ draft: MeetingDraft, editor: Editor) -> some View {
         ForEach(editor.kind.sections) { section in
-            Section(section.label) {
+            Section {
                 ForEach(draft.items.filter { $0.section == section }) { item in
                     itemRow(item, editor: editor)
                 }
@@ -150,6 +159,8 @@ struct MeetingDraftView: View {
                     Label("항목 추가", systemImage: "plus")
                 }
                 .disabled(!canEdit(editor))
+            } header: {
+                editorialSectionHeader(section.label)
             }
         }
     }
@@ -164,7 +175,7 @@ struct MeetingDraftView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .multilineTextAlignment(.leading)
                     Image(systemName: "pencil")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Palette.mutedForeground)
                         .accessibilityHidden(true)
                 }
                 .contentShape(Rectangle())
@@ -184,8 +195,9 @@ struct MeetingDraftView: View {
                         openParagraph(id)
                     } label: {
                         Label("근거 문단 \(index + 1)", systemImage: "text.quote")
+                            .editorialTag(foreground: Palette.primary)
                     }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(EditorialPressButtonStyle())
                     .accessibilityHint("본창에서 이 문단 열기")
                 }
             }
@@ -357,6 +369,7 @@ struct MeetingDraftView: View {
                     }
                 }
                 .formStyle(.grouped)
+                .editorialSheetChrome()
                 .textFieldStyle(.roundedBorder)
                 .navigationTitle(edit.isNew ? "\(item.section.label) 항목 추가" : "\(item.section.label) 항목 편집")
                 .toolbar {
@@ -393,7 +406,7 @@ struct MeetingDraftView: View {
         var body: some View {
             NavigationStack {
                 Form {
-                    Section("생성에 사용할 모델") {
+                    Section {
                         LabeledContent("제공자", value: request.settings.provider.label)
                         if !request.settings.model.isEmpty {
                             LabeledContent("모델", value: request.settings.model)
@@ -401,30 +414,35 @@ struct MeetingDraftView: View {
                         if request.settings.provider == .local {
                             LabeledContent("서버 주소", value: localServerURL(request.settings.baseURL)?.absoluteString ?? "올바른 주소를 설정하세요")
                         }
+                    } header: {
+                        editorialSectionHeader("생성에 사용할 모델")
                     }
-                    Section(usesExternalProvider ? "제공자에게 보낼 회의 데이터" : "모델에 제공할 회의 데이터") {
+                    Section {
                         Text("현재 회의 전사의 문단별 최신 텍스트(교정·편집 반영)와 근거 문단 표식을 사용합니다.")
                         if request.snapshot.notes.contains(where: { !$0.isWhitespace }) {
                             Toggle("이번 요청에 회의 메모 포함", isOn: $includeNotes)
                             Text("메모는 참고 문맥으로만 쓰이며 인용 근거가 되지 않습니다.")
                                 .font(.callout)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Palette.mutedForeground)
                         }
                         if usesExternalProvider {
                             Text("다른 전사 버전, 번역, 오디오, 편집본이나 제안, 다른 회의는 보내지 않습니다.")
                                 .font(.callout)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Palette.mutedForeground)
                         }
+                    } header: {
+                        editorialSectionHeader(usesExternalProvider ? "제공자에게 보낼 회의 데이터" : "모델에 제공할 회의 데이터")
                     }
                     Section {
                         Text(request.replacesProposal
                              ? "생성에 성공하면 기존 제안과 제안에 한 수정만 대체됩니다. 편집본은 그대로 남습니다."
                              : "결과는 제안으로 열립니다. 채택하기 전까지 편집본은 바뀌지 않습니다.")
                             .font(.callout)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Palette.mutedForeground)
                     }
                 }
                 .formStyle(.grouped)
+                .editorialSheetChrome()
                 .navigationTitle("\(request.kind.label) 제안 \(request.replacesProposal ? "다시 생성" : "생성")")
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {

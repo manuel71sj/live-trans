@@ -39,9 +39,11 @@ struct MeetingMarkdownExportView: View {
     var body: some View {
         let available = available
         VStack(alignment: .leading, spacing: 16) {
-            Text("Markdown 내보내기").font(.headline)
+            Text("Markdown 내보내기")
+                .font(Typography.heading(size: 15))
+                .foregroundStyle(Palette.foreground)
             Text("내보낼 항목을 고르세요. 요약과 회의록은 편집본만 포함합니다.")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Palette.mutedForeground)
             ForEach(MeetingMarkdownExport.Part.allCases) { part in
                 Toggle(part.title, isOn: Binding(
                     get: { selected.contains(part) && available.contains(part) },
@@ -56,7 +58,7 @@ struct MeetingMarkdownExportView: View {
                 .textFieldStyle(.roundedBorder)
                 .disabled(saving)
             #endif
-            if let failure { Text(failure).foregroundStyle(.red) }
+            if let failure { Text(failure).foregroundStyle(Palette.onAir) }
             HStack {
                 Spacer()
                 Button("닫기", role: .cancel) { dismiss() }.disabled(saving)
@@ -67,10 +69,13 @@ struct MeetingMarkdownExportView: View {
                     else { Text("저장 위치 선택") }
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(Palette.primary)
                 .disabled(selected.isDisjoint(with: available) || saving)
             }
         }
         .padding(20)
+        .background(Palette.background)
+        .tint(Palette.primary)
         #if os(macOS)
         .frame(width: 420)
         #else

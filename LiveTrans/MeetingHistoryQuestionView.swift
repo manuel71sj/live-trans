@@ -62,7 +62,7 @@ struct MeetingHistoryQuestionView: View {
 
     private var questionForm: some View {
         Form {
-            Section("질문") {
+            Section {
                 TextField("선택한 회의에 질문하세요", text: Binding {
                     question
                 } set: { value in
@@ -80,31 +80,42 @@ struct MeetingHistoryQuestionView: View {
                     }
                 } else {
                     Button("질문하기", action: prepareQuestion)
+                        .buttonStyle(.borderedProminent)
+                        .tint(Palette.primary)
                         .disabled(selectedIDs.isEmpty || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
+            } header: {
+                editorialSectionHeader("질문")
             }
             if running == nil, let result {
-                Section("답변") { answerContent(result) }
+                Section {
+                    answerContent(result)
+                } header: {
+                    editorialSectionHeader("답변")
+                }
             }
-            Section("저장된 회의 · \(selectedIDs.count)개 선택") {
+            Section {
                 switch archive {
                 case .loading:
                     ProgressView("저장된 회의를 불러오는 중…")
                 case .ready(let entries):
                     if entries.isEmpty {
-                        Text("저장된 회의가 없습니다.").foregroundStyle(.secondary)
+                        Text("저장된 회의가 없습니다.").foregroundStyle(Palette.mutedForeground)
                     }
                     ForEach(entries, content: archiveRow)
                 case .unavailable:
-                    Text("저장된 회의 목록을 불러오지 못했습니다.").foregroundStyle(.secondary)
+                    Text("저장된 회의 목록을 불러오지 못했습니다.").foregroundStyle(Palette.mutedForeground)
                     Button("다시 시도") {
                         archive = .loading
                         archiveReload += 1
                     }
                 }
+            } header: {
+                editorialSectionHeader("저장된 회의 · \(selectedIDs.count)개 선택")
             }
         }
         .formStyle(.grouped)
+        .editorialSheetChrome()
     }
 
     @ViewBuilder
@@ -124,7 +135,7 @@ struct MeetingHistoryQuestionView: View {
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: selection.wrappedValue ? "checkmark.square.fill" : "square")
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(Palette.primary)
                     .accessibilityHidden(true)
                 archiveLabel(entry)
             }
@@ -140,34 +151,38 @@ struct MeetingHistoryQuestionView: View {
         VStack(alignment: .leading, spacing: 3) {
             Text(verbatim: entry.title)
             Text(historyDate(entry.savedAt))
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(Typography.meta)
+                .foregroundStyle(Palette.mutedForeground)
         }
     }
 
     private func confirmation(_ approval: Approval) -> some View {
         Form {
-            Section("전송 대상") {
+            Section {
                 LabeledContent("제공자", value: approval.settings.provider.label)
                 LabeledContent("모델", value: approval.settings.model)
                 LabeledContent("서버 주소") {
                     Text(verbatim: approval.receiver).textSelection(.enabled)
                 }
                 Button("전송하지 않기", role: .cancel) { self.approval = nil }
+            } header: {
+                editorialSectionHeader("전송 대상")
             }
-            Section("전송할 질문") {
+            Section {
                 Text(verbatim: approval.request.input.question).textSelection(.enabled)
                 Text("이 질문과 아래 문단의 전사·최신 번역, 이번 요청에서만 쓰는 회의 번호와 문단 코드만 보냅니다. 사본 제목과 저장 날짜는 전송하지 않습니다. 회의 ID, 메모, 오디오, 요약·회의록 및 다른 사본도 보내지 않습니다.")
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Palette.mutedForeground)
+            } header: {
+                editorialSectionHeader("전송할 질문")
             }
             ForEach(approval.request.references) { reference in
                 let passage = reference.passage
                 Section {
                     if let meeting = passage.meeting {
                         Text("요청용 회의 \(meeting) · 문단 코드 \(passage.id)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .font(Typography.meta)
+                            .foregroundStyle(Palette.mutedForeground)
                     }
                     passageText("전사", passage.source)
                     if let translation = passage.translation {
@@ -177,21 +192,23 @@ struct MeetingHistoryQuestionView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(verbatim: reference.entry.title)
                         Text("문단 \(passage.number) · \(historyDate(reference.entry.savedAt))")
-                            .font(.caption)
+                            .font(Typography.meta)
                     }
                 }
             }
             Section {
                 Button("전송 및 답변 받기") { approve(approval) }
                     .buttonStyle(.borderedProminent)
+                    .tint(Palette.primary)
             }
         }
         .formStyle(.grouped)
+        .editorialSheetChrome()
     }
 
     private func passageText(_ label: String, _ text: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text(label).font(.caption).foregroundStyle(Palette.mutedForeground)
             Text(verbatim: text)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
@@ -202,7 +219,7 @@ struct MeetingHistoryQuestionView: View {
     private func answerContent(_ result: Result) -> some View {
         switch result {
         case .message(let message):
-            Text(message).foregroundStyle(.secondary)
+            Text(message).foregroundStyle(Palette.mutedForeground)
         case .answer(let request, let answer):
             Text(verbatim: answer.text)
                 .fixedSize(horizontal: false, vertical: true)
@@ -215,19 +232,22 @@ struct MeetingHistoryQuestionView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Label { Text(verbatim: reference.entry.title) } icon: { Image(systemName: "arrow.up.right") }
                             .font(.headline)
-                        if let number = passage.meeting {
-                            Text("회의 \(number) · 문단 \(passage.number) · \(passage.translation == nil ? "전사" : "번역")")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
+                            if let number = passage.meeting {
+                                Text("회의 \(number) · 문단 \(passage.number) · \(passage.translation == nil ? "전사" : "번역")")
+                                    .editorialTag(foreground: Palette.primary)
+                            }
+                            Text(historyDate(reference.entry.savedAt))
+                                .font(Typography.meta)
+                                .foregroundStyle(Palette.mutedForeground)
                         }
-                        Text(historyDate(reference.entry.savedAt)).font(.caption).foregroundStyle(.secondary)
                         Text(verbatim: passage.translation ?? passage.source)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(EditorialPressButtonStyle())
                 .accessibilityHint("저장된 사본에서 이 문단 열기")
             }
         }

@@ -24,14 +24,16 @@ struct MeetingTextEditor: View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 12) {
                 if let block {
-                    Text("최초 전사").font(.caption).foregroundStyle(.secondary)
-                    Text(block.source).lineLimit(3).textSelection(.enabled)
+                    Text("최초 전사").font(Typography.meta).foregroundStyle(Palette.mutedForeground)
+                    Text(block.source).foregroundStyle(Palette.foreground).lineLimit(3).textSelection(.enabled)
                 }
                 TextEditor(text: $text)
                     .accessibilityLabel(block == nil ? "회의 메모 입력" : "편집할 전사")
                     .focused($editorFocused)
-                    .padding(4)
-                    .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary) }
+                    .scrollContentBackground(.hidden)
+                    .padding(6)
+                    .background(Palette.surface, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.rule, lineWidth: 1) }
                 if let block, block.stage != .original, let onRetranslate {
                     Button("저장하고 이 문단 다시 번역") {
                         onRetranslate(cleaned)
@@ -41,6 +43,8 @@ struct MeetingTextEditor: View {
                 }
             }
             .padding()
+            .background(Palette.background)
+            .tint(Palette.primary)
             .navigationTitle(title)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -55,8 +59,8 @@ struct MeetingTextEditor: View {
                 }
             }
         }
-        .onAppear { editorFocused = true }
         #if os(macOS)
+        .onAppear { editorFocused = true }
         .frame(width: 490, height: 360)
         #endif
     }

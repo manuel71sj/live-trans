@@ -19,20 +19,24 @@ struct MeetingHistoryAmendmentView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("수정 대상") {
+                Section {
                     LabeledContent("보관 사본", value: source.entry.title)
                     LabeledContent("항목", value: source.target.label)
                     Text("이 사본에만 적용됩니다. 현재 회의와 최초 전사는 바뀌지 않습니다.")
                         .font(.callout)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Palette.mutedForeground)
+                } header: {
+                    editorialSectionHeader("수정 대상")
                 }
-                Section(approval == nil ? "현재 문구" : "이번 요청에서 전송할 문구") {
+                Section {
                     Text(verbatim: (approval?.source ?? source).text)
                         .fixedSize(horizontal: false, vertical: true)
+                } header: {
+                    editorialSectionHeader(approval == nil ? "현재 문구" : "이번 요청에서 전송할 문구")
                 }
                 if let approval { confirmation(approval) }
                 if let proposal { comparison(proposal) }
-                if let message { Text(message).foregroundStyle(.secondary) }
+                if let message { Text(message).foregroundStyle(Palette.mutedForeground) }
                 Section {
                     if let operation {
                         ProgressView(operation.label)
@@ -45,6 +49,7 @@ struct MeetingHistoryAmendmentView: View {
                 }
             }
             .formStyle(.grouped)
+            .editorialSheetChrome()
             .navigationTitle("\(source.target.label) 수정 제안")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -60,7 +65,7 @@ struct MeetingHistoryAmendmentView: View {
     }
 
     private func confirmation(_ request: Request) -> some View {
-        Section("전송 대상 확인") {
+        Section {
             LabeledContent("제공자", value: request.settings.provider.label)
             LabeledContent("모델", value: request.settings.model.isEmpty ? "회의 모델 설정에서 선택하세요" : request.settings.model)
             if request.settings.provider == .local {
@@ -68,7 +73,7 @@ struct MeetingHistoryAmendmentView: View {
             }
             Text("위 문구와 수정할 항목 종류만 전송합니다. 회의 제목, 메모, 다른 문단·회의 및 오디오는 보내지 않습니다.")
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Palette.mutedForeground)
             Button("전송 및 제안 받기") {
                 approval = nil
                 run(.generating) { try await generate(request) }
@@ -76,24 +81,36 @@ struct MeetingHistoryAmendmentView: View {
             .disabled(request.settings.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                       || (request.settings.provider == .local && localServerURL(request.settings.baseURL) == nil))
             Button("전송 취소", role: .cancel) { approval = nil }
+        } header: {
+            editorialSectionHeader("전송 대상 확인")
         }
     }
 
     private func comparison(_ proposal: MeetingHistoryAmendment.Proposal) -> some View {
         let isStale = !proposal.base.matchesText(source.text)
-        return Section("제안 문구") {
+        return Section {
             if isStale {
                 LabeledContent("제안의 기준 문구") { Text(verbatim: proposal.base.text) }
                 Text("그사이 현재 문구가 바뀌었습니다. 위 차이를 확인하고 현재 내용으로 새 제안을 요청해 주세요.")
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Palette.draft)
             }
             Text(verbatim: proposal.text)
                 .fixedSize(horizontal: false, vertical: true)
             Button("이 사본에 적용") { apply(proposal) }
+                .buttonStyle(.borderedProminent)
+                .tint(Palette.primary)
                 .disabled(isStale || operation != nil || approval != nil)
             Button("제안 거절", role: .cancel) { self.proposal = nil; dismiss() }
                 .disabled(operation != nil || approval != nil)
+        } header: {
+            HStack(spacing: 8) {
+                Text("제안 문구")
+                    .font(Typography.heading(size: 12))
+                    .foregroundStyle(Palette.mutedForeground)
+                Text("수정 제안")
+                    .editorialStatusBadge(color: Palette.draft)
+            }
         }
     }
 

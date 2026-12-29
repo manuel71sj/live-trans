@@ -40,12 +40,13 @@ struct MeetingRecordingListView: View {
                             .disabled(updatingWaiting)
                     }
                     if let waitingError {
-                        Text(waitingError).font(.callout).foregroundStyle(.secondary)
+                        Text(waitingError).font(.callout).foregroundStyle(Palette.onAir)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding()
-                .background(.bar)
+                .background(Palette.surfaceElevated)
+                .overlay(alignment: .top) { Palette.rule.frame(height: 1) }
             }
         }
         .alert("보관 대기 녹음을 삭제할까요?", isPresented: Binding {
@@ -79,16 +80,18 @@ struct MeetingRecordingListView: View {
             if hasSaved || !waiting.isEmpty {
                 List {
                     if hasSaved {
-                        Section("보관한 녹음") {
+                        Section {
                             ForEach(entries) { entry in
                                 if !playback.isUnavailable(entry.id) {
                                     NavigationLink(value: entry.id) { label(for: entry) }
                                 }
                             }
+                        } header: {
+                            editorialSectionHeader("보관한 녹음")
                         }
                     }
                     if !waiting.isEmpty {
-                        Section("보관 대기") {
+                        Section {
                             ForEach(waiting) { entry in
                                 HStack {
                                     label(for: entry)
@@ -100,12 +103,17 @@ struct MeetingRecordingListView: View {
                                     .disabled(updatingWaiting)
                                 }
                             }
+                        } header: {
+                            editorialSectionHeader("보관 대기")
                         }
                     }
                 }
                 .listStyle(.plain)
+                .editorialSheetChrome()
             } else {
                 ContentUnavailableView("저장된 회의 녹음이 없습니다", systemImage: "waveform")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Palette.background)
             }
         case .failed:
             ContentUnavailableView {
@@ -124,7 +132,11 @@ struct MeetingRecordingListView: View {
     private func label(for entry: MeetingRecordingEntry) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(entry.savedAt, format: .dateTime.year().month().day().hour().minute())
-            Text("길이 \(recordingTime(entry.duration))").font(.caption).foregroundStyle(.secondary)
+                .font(Typography.meta)
+                .foregroundStyle(Palette.foreground)
+            Text("길이 \(recordingTime(entry.duration))")
+                .font(Typography.meta)
+                .foregroundStyle(Palette.mutedForeground)
         }
         .padding(.vertical, 4)
     }
@@ -221,7 +233,10 @@ struct MeetingRecordingPlayerView: View {
                     .disabled(status.isDeleting)
             }
             .padding()
+            .background(Palette.background)
+            .overlay(alignment: .top) { Palette.rule.frame(height: 1) }
         }
+        .editorialSheetChrome()
         .navigationTitle("회의 녹음 재생")
         .interactiveDismissDisabled(status.isDeleting)
         .alert("이 녹음 오디오를 삭제할까요?", isPresented: $showsDeleteConfirmation) {
@@ -302,8 +317,8 @@ struct MeetingRecordingPlayerView: View {
                         Spacer()
                         Text(recordingTime(duration))
                     }
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .font(Typography.meta)
+                    .foregroundStyle(Palette.mutedForeground)
                     .accessibilityHidden(true)
                 }
                 Button(action: togglePlayback) {
@@ -314,6 +329,7 @@ struct MeetingRecordingPlayerView: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(Palette.primary)
             }
             .frame(maxWidth: 400)
             .padding(24)

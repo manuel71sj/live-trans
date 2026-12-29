@@ -7,6 +7,7 @@ import AppKit
 #endif
 
 struct ContentView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sourceLocales: [Locale] = []
     @State private var targetLanguages: [Locale.Language] = []
     @State private var sourceLocale: Locale?
@@ -25,6 +26,10 @@ struct ContentView: View {
     @State private var showsRecordings = false
     @State private var paragraphDestination: UUID?
     @State private var selectedBlock: UUID?
+    #if os(macOS)
+    @State private var hoveredBlock: UUID?
+    @FocusState private var focusedBlockAction: UUID?
+    #endif
     @State private var meetingEditor: MeetingEditor?
     /// 폭이 stackedBelowWidth보다 좁으면 원문 위·번역 아래로 쌓는다.
     @State private var isNarrow = false
@@ -100,6 +105,68 @@ struct ContentView: View {
             #if os(macOS)
             ToolbarItemGroup(placement: .navigation) {
                 languagePickers
+                AudioSourceMenu(
+                    selectedAppID: selectedApp?.id,
+                    isEnabled: !model.isBusy && !model.isRunning,
+                    select: { selectedApp = $0 }
+                )
+            }
+            ToolbarItemGroup(placement: .principal) {
+                Button {
+                    showsMeetingSearch = true
+                } label: {
+                    Label("현재 회의 검색", systemImage: "magnifyingglass")
+                        .labelStyle(.iconOnly)
+                }
+                .help("현재 회의 검색 (⌘F)")
+                .keyboardShortcut("f")
+                Menu {
+                    Button("자막 가져오기", systemImage: "captions.bubble") { fileImport = .subtitle }
+                    Button("오디오 파일 전사", systemImage: "waveform") { fileImport = .audio }
+                } label: {
+                    Label("파일 가져오기", systemImage: "square.and.arrow.down")
+                        .labelStyle(.iconOnly)
+                }
+                .help("파일 가져오기")
+                .disabled(sourceLocale == nil || targetLanguage == nil)
+                Menu {
+                    Toggle("이번 회의 녹음 보관", isOn: $recordNextMeeting)
+                        .disabled(model.isRunning || model.isBusy)
+                    Button("녹음 이력", systemImage: "waveform") { showsRecordings = true }
+                } label: {
+                    Label("녹음", systemImage: "record.circle")
+                        .labelStyle(.iconOnly)
+                }
+                .help("녹음")
+                Button {
+                    if let id = model.sessionID { meetingEditor = .notes(id) }
+                } label: {
+                    Label("회의 메모", systemImage: "note.text")
+                        .labelStyle(.iconOnly)
+                }
+                .help("회의 메모")
+                .disabled(model.sessionID == nil)
+                Button {
+                    if let id = model.sessionID { meetingEditor = .drafts(id) }
+                } label: {
+                    Label("요약·회의록", systemImage: "doc.text")
+                        .labelStyle(.iconOnly)
+                }
+                .help("요약·회의록")
+                .disabled(model.sessionID == nil)
+                Button {
+                    if let id = model.sessionID { meetingEditor = .export(id) }
+                } label: {
+                    Label("Markdown 내보내기", systemImage: "square.and.arrow.up")
+                        .labelStyle(.iconOnly)
+                }
+                .help("Markdown 내보내기")
+                .disabled(model.sessionID == nil)
+                Button(action: showFloatingTranslation) {
+                    Label("플로팅 번역", systemImage: "macwindow.on.rectangle")
+                        .labelStyle(.iconOnly)
+                }
+                .help("플로팅 번역")
             }
             #else
             // iPhone 세로 폭에는 Picker 세 개가 들어가지 않아 메뉴 하나로 묶는다.
@@ -111,16 +178,7 @@ struct ContentView: View {
             }
             #endif
             ToolbarItemGroup(placement: .primaryAction) {
-                #if os(macOS)
-                AudioSourceMenu(
-                    selectedAppID: selectedApp?.id,
-                    isEnabled: !model.isBusy && !model.isRunning,
-                    select: { selectedApp = $0 }
-                )
-                Button(action: showFloatingTranslation) {
-                    Label("플로팅 번역", systemImage: "macwindow.on.rectangle")
-                }
-                #endif
+                #if os(iOS)
                 Button {
                     showsMeetingSearch = true
                 } label: {
@@ -165,6 +223,7 @@ struct ContentView: View {
                         .labelStyle(.iconOnly)
                 }
                 .disabled(model.sessionID == nil)
+                #endif
                 Button {
                     #if os(macOS)
                     NSPasteboard.general.clearContents()
@@ -191,6 +250,8 @@ struct ContentView: View {
                     Label(model.isRunning ? "중지" : "시작", systemImage: model.isRunning ? "stop.fill" : "record.circle")
                         .labelStyle(.titleAndIcon)
                 }
+                .buttonStyle(.borderedProminent)
+                .tint(model.isRunning ? Palette.onAir : Palette.primary)
                 .disabled(model.isBusy || (!model.isRunning && pairStatus != .installed))
                 #if os(iOS)
                 Button {
@@ -386,11 +447,12 @@ struct ContentView: View {
         let target = Text(targetLanguage.map(name(of:)) ?? "번역")
         if isNarrow {
             Text("\(source) → \(target)")
+                .tracking(0.3)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
         } else {
-            columns(source: source, target: target, verticalPadding: 8)
+            columns(source: source.tracking(0.3), target: target.tracking(0.3), verticalPadding: 8)
         }
     }
 
@@ -437,49 +499,77 @@ struct ContentView: View {
 
     private var transcript: some View {
         ScrollView {
-            VStack(spacing: 0) {
+            LazyVStack(spacing: 0) {
                 ForEach(model.blocks) { block in
+                    #if os(macOS)
+                    let showsActions = hoveredBlock == block.id || selectedBlock == block.id || focusedBlockAction == block.id
+                    #endif
                     columns(
                         source: VStack(alignment: .leading, spacing: 8) {
                             MeetingSpeakerAttribution(channel: block.channel, name: block.speakerName)
-                            HStack(alignment: .top) {
+                            HStack(alignment: .top, spacing: 8) {
                                 Text(block.source)
                                     .foregroundStyle(Palette.foreground)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                Button {
-                                    meetingEditor = .speaker(block.id)
-                                } label: {
-                                    Label(block.speakerName == nil ? "화자명 지정" : "화자명 변경", systemImage: "person.crop.circle")
-                                        .labelStyle(.iconOnly)
-                                }
-                                .buttonStyle(.borderless)
-                                .disabled(model.isBusy)
-                                if let recording = model.recording, !MeetingRecordingPlayback.shared.isUnavailable(recording.id),
-                                   block.range.start.seconds >= 0, block.range.start.seconds < recording.duration {
+                                HStack(spacing: 6) {
                                     Button {
-                                        meetingEditor = .recording(recording.id, block.range.start.seconds)
+                                        meetingEditor = .speaker(block.id)
                                     } label: {
-                                        Label("이 문단 시점 재생", systemImage: "play.circle")
+                                        Label(block.speakerName == nil ? "화자명 지정" : "화자명 변경", systemImage: "person.crop.circle")
                                             .labelStyle(.iconOnly)
                                     }
                                     .buttonStyle(.borderless)
-                                    .disabled(model.isBusy || model.isRunning)
-                                }
-                                if model.canEditTranscript {
-                                    Button {
-                                        meetingEditor = .paragraph(block.id)
-                                    } label: {
-                                        Label("전사 편집", systemImage: "pencil")
-                                            .labelStyle(.iconOnly)
+                                    .help(block.speakerName == nil ? "화자명 지정" : "화자명 변경")
+                                    #if os(macOS)
+                                    .focused($focusedBlockAction, equals: block.id)
+                                    #endif
+                                    .disabled(model.isBusy)
+                                    if let recording = model.recording, !MeetingRecordingPlayback.shared.isUnavailable(recording.id),
+                                       block.range.start.seconds >= 0, block.range.start.seconds < recording.duration {
+                                        Button {
+                                            meetingEditor = .recording(recording.id, block.range.start.seconds)
+                                        } label: {
+                                            Label("이 문단 시점 재생", systemImage: "play.circle")
+                                                .labelStyle(.iconOnly)
+                                        }
+                                        .buttonStyle(.borderless)
+                                        .help("이 문단 시점 재생")
+                                        #if os(macOS)
+                                        .focused($focusedBlockAction, equals: block.id)
+                                        #endif
+                                        .disabled(model.isBusy || model.isRunning)
                                     }
-                                    .buttonStyle(.borderless)
-                                    .disabled(block.retranslation == .running)
+                                    if model.canEditTranscript {
+                                        Button {
+                                            meetingEditor = .paragraph(block.id)
+                                        } label: {
+                                            Label("전사 편집", systemImage: "pencil")
+                                                .labelStyle(.iconOnly)
+                                        }
+                                        .buttonStyle(.borderless)
+                                        .help("전사 편집")
+                                        #if os(macOS)
+                                        .focused($focusedBlockAction, equals: block.id)
+                                        #endif
+                                        .disabled(block.retranslation == .running)
+                                    }
                                 }
+                                .foregroundStyle(selectedBlock == block.id ? Palette.primary : Palette.mutedForeground)
+                                #if os(macOS)
+                                .opacity(showsActions ? 1.0 : 0.0)
+                                .animation(Motion.gentle(0.14), value: showsActions)
+                                #else
+                                .opacity(0.85)
+                                #endif
                             }
                             // 보정된 전사는 원문과 다를 때만 원문 아래에 보인다.
                             if let corrected = block.corrected, corrected != block.source {
-                                Text(corrected)
-                                    .foregroundStyle(Palette.refined)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("교정")
+                                        .editorialTag(foreground: Palette.primary)
+                                    Text(corrected)
+                                        .foregroundStyle(Palette.refined)
+                                }
                             }
                             if let edited = block.edited {
                                 Text("편집본").font(Typography.caption).foregroundStyle(Palette.mutedForeground)
@@ -487,15 +577,15 @@ struct ContentView: View {
                             }
                         }
                         .font(sourceFont)
-                        .lineSpacing(5),
+                        .lineSpacing(6),
                         target: VStack(alignment: .leading, spacing: 6) {
                             Text(translationText(for: block))
                                 .font(translationFont)
-                                .lineSpacing(4)
+                                .lineSpacing(5)
                                 .foregroundStyle(color(of: block.stage))
                                 // 색을 못 구분해도 알 수 있게 1차 번역에만 점선 밑줄을 긋는다.
                                 .underline(block.stage == .draft, pattern: .dot, color: Palette.draft)
-                                .animation(.easeOut(duration: 0.6), value: block.stage)
+                                .animation(reduceMotion ? Motion.gentle(0.15) : Motion.snappy(0.24), value: block.stage)
                             if block.isTranslationOutdated {
                                 Text("편집 전 전사를 번역한 결과입니다.")
                                     .font(Typography.caption)
@@ -512,7 +602,27 @@ struct ContentView: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     )
-                    .background(Palette.primary.opacity(selectedBlock == block.id ? 0.10 : 0))
+                    .background(Palette.primary.opacity(selectedBlock == block.id ? 0.06 : 0))
+                    .overlay(alignment: .top) {
+                        if selectedBlock == block.id {
+                            Palette.primary.opacity(0.35).frame(height: 1)
+                        }
+                    }
+                    .overlay(alignment: .bottom) {
+                        if selectedBlock == block.id {
+                            Palette.primary.opacity(0.35).frame(height: 1)
+                        }
+                    }
+                    .animation(reduceMotion ? Motion.gentle(0.14) : Motion.snappy(0.20), value: selectedBlock == block.id)
+                    #if os(macOS)
+                    .onHover { isHovering in
+                        if isHovering {
+                            hoveredBlock = block.id
+                        } else if hoveredBlock == block.id {
+                            hoveredBlock = nil
+                        }
+                    }
+                    #endif
                     .id(block.id)
                 }
                 if showsLiveRow {
@@ -576,6 +686,7 @@ struct ContentView: View {
             .lineSpacing(5),
             target: Text(liveStatus)
                 .font(Typography.label)
+                .fontWeight(.semibold)
                 .foregroundStyle(Palette.onAir)
         )
         .overlay(alignment: .top) {
@@ -587,7 +698,10 @@ struct ContentView: View {
                     .frame(width: 9, height: 9)
                     .frame(width: 17, height: 17)
                     .background(Circle().fill(Palette.surface))
+                    .scaleEffect(reduceMotion ? 1 : (model.isRunning ? 1 : 0.92))
                     .opacity(model.isRunning ? 1 : 0)
+                    .animation(reduceMotion ? Motion.gentle(0.15) : Motion.snappy(0.20), value: model.isRunning)
+                    .accessibilityHidden(true)
                     .padding(.top, 15)
             }
         }
@@ -725,6 +839,8 @@ struct ContentView: View {
                 .foregroundStyle(Palette.onAir)
         } else if model.isRecordingMeeting {
             Label("이번 회의 녹음 중", systemImage: "record.circle")
+                .fontWeight(.semibold)
+                .monospacedDigit()
                 .foregroundStyle(Palette.onAir)
         } else if recordNextMeeting && !model.isRunning {
             Text("다음 시작 시 이번 회의 녹음")
@@ -884,76 +1000,3 @@ private struct AudioSourceMenu: NSViewRepresentable {
     }
 }
 #endif
-
-/// design-system/livetrans/MASTER.md: 제목은 세리프, 본문은 산세리프(번역이 한 단계 크다).
-private enum Typography {
-    /// 원문·번역 본문. 글꼴 가족이 비었거나 설치돼 있지 않으면 시스템 산세리프로 쓴다.
-    @MainActor
-    static func body(family: String, size: CGFloat) -> Font {
-        #if os(macOS)
-        NSFontManager.shared.font(withFamily: family, traits: [], weight: 5, size: size).map { Font($0) } ?? .system(size: size)
-        #else
-        // UIKit은 없는 가족에 nil 대신 대체 글꼴을 돌려주므로 빈 문자열을 먼저 가른다.
-        if family.isEmpty { return .system(size: size) }
-        return Font(UIFont(descriptor: UIFontDescriptor(fontAttributes: [.family: family]), size: size))
-        #endif
-    }
-
-    /// "듣는 중"처럼 본문 옆에 붙는 짧은 표시
-    static let label = Font.system(size: 13, weight: .medium)
-    /// 하단 상태 줄과 범례
-    static let caption = Font.system(size: 12)
-
-    /// 시스템 세리프에 일본어·한국어 명조를 대체 글꼴로 지정한다.
-    /// 지정하지 않으면 한자는 명조, 가나 일부는 고딕으로 섞여 나온다.
-    static func heading(size: CGFloat) -> Font {
-        #if os(macOS)
-        let serif = NSFont.systemFont(ofSize: size, weight: .semibold).fontDescriptor.withDesign(.serif)!
-        let cascade = ["HiraMinProN-W6", "AppleMyungjo"].map { NSFontDescriptor(name: $0, size: size) }
-        return Font(NSFont(descriptor: serif.addingAttributes([.cascadeList: cascade]), size: size)!)
-        #else
-        let serif = UIFont.systemFont(ofSize: size, weight: .semibold).fontDescriptor.withDesign(.serif)!
-        let cascade = ["HiraMinProN-W6", "AppleMyungjo"].map { UIFontDescriptor(name: $0, size: size) }
-        return Font(UIFont(descriptor: serif.addingAttributes([.cascadeList: cascade]), size: size))
-        #endif
-    }
-}
-
-/// design-system/livetrans/MASTER.md의 컬러 토큰. 잉크 블루(OKLCH 색상각 250°) 하나에서 밝기·채도만 바꿔 만들었다.
-/// 글자색은 라이트·다크 모두 대비 5:1 이상이고, 단계 색은 블루·호박색 짝이라 적록 색각 이상에서도 구분된다.
-private enum Palette {
-    static let primary = dynamic(light: 0x165E98, dark: 0x6BBAF0)
-    static let background = dynamic(light: 0xF2F6FB, dark: 0x0E141E)
-    static let surface = dynamic(light: 0xFBFDFF, dark: 0x141C27)
-    static let foreground = dynamic(light: 0x172232, dark: 0xDFE5EC)
-    static let mutedForeground = dynamic(light: 0x5F6A77, dark: 0x969FAB)
-    static let rule = dynamic(light: 0xDAE0E7, dark: 0x2B3340)
-    static let translating = mutedForeground
-    static let draft = dynamic(light: 0x97570D, dark: 0xEEB154)
-    static let refined = primary
-    static let onAir = dynamic(light: 0xC52C2A, dark: 0xF2716A)
-
-    private static func dynamic(light: UInt32, dark: UInt32) -> Color {
-        #if os(macOS)
-        Color(nsColor: NSColor(name: nil) { appearance in
-            let hex = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
-            return NSColor(
-                srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
-                green: CGFloat((hex >> 8) & 0xFF) / 255,
-                blue: CGFloat(hex & 0xFF) / 255,
-                alpha: 1
-            )
-        })
-        #else
-        Color(uiColor: UIColor { traits in
-            let hex = traits.userInterfaceStyle == .dark ? dark : light
-            return UIColor(
-                red: CGFloat((hex >> 16) & 0xFF) / 255,
-                green: CGFloat((hex >> 8) & 0xFF) / 255,
-                blue: CGFloat(hex & 0xFF) / 255,
-                alpha: 1
-            )
-        })
-        #endif
-    }
-}

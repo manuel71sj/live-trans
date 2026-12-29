@@ -16,10 +16,12 @@ struct LiveTransApp: App {
         WindowGroup {
             #if os(macOS)
             ContentView()
+                .tint(Palette.primary)
                 .onChange(of: theme, initial: true, applyTheme)
             #else
             // iOS는 NavigationStack이 없으면 .toolbar가 보이지 않는다.
             NavigationStack { ContentView() }
+                .tint(Palette.primary)
                 .onChange(of: theme, initial: true, applyTheme)
             #endif
         }
@@ -33,6 +35,7 @@ struct LiveTransApp: App {
         #if os(macOS)
         Settings {
             SettingsView()
+                .tint(Palette.primary)
                 .onChange(of: theme, initial: true, applyTheme)
         }
         #endif

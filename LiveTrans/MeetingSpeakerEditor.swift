@@ -6,16 +6,17 @@ struct MeetingSpeakerAttribution: View {
 
     var body: some View {
         if channel != nil || name != nil {
-            HStack(alignment: .top, spacing: 10) {
+            HStack(alignment: .center, spacing: 6) {
                 if let channel {
                     Text("출처: \(channel.label)")
+                        .editorialTag(foreground: Palette.mutedForeground)
                 }
                 if let name {
-                    Text(verbatim: "화자: \(name)").lineLimit(2)
+                    Text(verbatim: "화자: \(name)")
+                        .lineLimit(2)
+                        .editorialTag(foreground: Palette.foreground)
                 }
             }
-            .font(.caption)
-            .foregroundStyle(.secondary)
         }
     }
 }
@@ -51,16 +52,17 @@ struct MeetingSpeakerEditor: View {
                     .onSubmit { if name != originalName { save(name) } }
                 Text("이 문단의 이름만 바뀝니다. 원문, 번역, 시간은 유지됩니다.")
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Palette.mutedForeground)
                 if originalName != nil {
                     Button("화자명 지우기", role: .destructive) { save(nil) }
                         .disabled(saving || conflict)
                 }
                 if let failure {
-                    Text(failure).font(.callout).foregroundStyle(.secondary)
+                    Text(failure).font(.callout).foregroundStyle(Palette.onAir)
                 }
             }
             .formStyle(.grouped)
+            .editorialSheetChrome()
             .navigationTitle("화자명 편집")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -72,8 +74,8 @@ struct MeetingSpeakerEditor: View {
             }
         }
         .interactiveDismissDisabled(saving)
-        .onAppear { nameFocused = true }
         #if os(macOS)
+        .onAppear { nameFocused = true }
         .frame(width: 430, height: 250)
         #endif
     }

@@ -33,22 +33,72 @@ struct MeetingHistoryView: View {
     var body: some View {
         NavigationStack {
             List {
-                NavigationLink {
-                    MeetingHistorySearchView(submittedTerm: $historySearchTerm)
-                } label: {
-                    Label("이력 검색", systemImage: "magnifyingglass")
+                HStack(spacing: 0) {
+                    NavigationLink {
+                        MeetingHistorySearchView(submittedTerm: $historySearchTerm)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Label("이력 검색", systemImage: "magnifyingglass")
+                                .font(Typography.label)
+                                .foregroundStyle(Palette.foreground)
+                            Text("저장된 전사·메모 전문 검색")
+                                .font(Typography.caption)
+                                .foregroundStyle(Palette.mutedForeground)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(EditorialPressButtonStyle())
+                    .disabled(mutation != nil)
+
+                    Palette.rule.frame(width: 1)
+
+                    NavigationLink {
+                        MeetingHistoryQuestionView()
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Label("여러 회의에 질문", systemImage: "questionmark.bubble")
+                                .font(Typography.label)
+                                .foregroundStyle(Palette.foreground)
+                            Text("선택한 회의 기록에 근거 질의")
+                                .font(Typography.caption)
+                                .foregroundStyle(Palette.mutedForeground)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(EditorialPressButtonStyle())
+                    .disabled(mutation != nil)
                 }
-                .disabled(mutation != nil)
-                NavigationLink {
-                    MeetingHistoryQuestionView()
-                } label: {
-                    Label("여러 회의에 질문", systemImage: "questionmark.bubble")
+                .background(Palette.surface, in: RoundedRectangle(cornerRadius: 8))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8)
+                        .strokeBorder(Palette.rule, lineWidth: 1)
                 }
-                .disabled(mutation != nil)
-                Section("현재 회의") { saveControls }
-                Section("저장된 회의") { savedMeetings }
+                .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 6, trailing: 16))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+
+                Section {
+                    saveControls
+                        .listRowBackground(Palette.surface)
+                } header: {
+                    editorialSectionHeader("현재 회의")
+                }
+
+                Section {
+                    savedMeetings
+                        .listRowBackground(Palette.surface)
+                } header: {
+                    editorialSectionHeader("저장된 회의")
+                }
             }
             .listStyle(.plain)
+            .editorialSheetChrome()
             .navigationTitle("회의 이력")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -108,6 +158,7 @@ struct MeetingHistoryView: View {
                     Label("회의 저장", systemImage: "square.and.arrow.down")
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(Palette.primary)
                 .disabled(!canSave || listStatus == .loading || mutation != nil)
                 if mutation == .save {
                     ProgressView().controlSize(.small).accessibilityLabel("회의 저장 중")
@@ -115,15 +166,16 @@ struct MeetingHistoryView: View {
             }
             Text("저장을 누를 때마다 현재 내용의 별도 사본을 이 기기에 보관합니다. 기존 기록은 바뀌지 않습니다.")
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Palette.mutedForeground)
             if !canSave {
                 Text("저장할 전사 문단, 메모 또는 요약·회의록 편집본이 없습니다.")
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Palette.mutedForeground)
             }
             if savedCopy {
                 Label("회의 사본을 저장했습니다.", systemImage: "checkmark.circle")
                     .font(.callout)
+                    .foregroundStyle(Palette.primary)
             }
         }
         .padding(.vertical, 4)
@@ -135,14 +187,14 @@ struct MeetingHistoryView: View {
         case .loading:
             ProgressView("회의 이력을 불러오는 중…")
         case .failed(let message):
-            Text(message).foregroundStyle(.secondary)
+            Text(message).foregroundStyle(Palette.mutedForeground)
             Button("다시 시도") {
                 listStatus = .loading
                 Task { await loadHistory() }
             }
         case .ready:
             if entries.isEmpty {
-                Text("저장된 회의가 없습니다.").foregroundStyle(.secondary)
+                Text("저장된 회의가 없습니다.").foregroundStyle(Palette.mutedForeground)
             } else {
                 ForEach(entries) { entry in
                     meetingRow(entry).disabled(mutation != nil)
@@ -157,8 +209,8 @@ struct MeetingHistoryView: View {
                 ArchivedMeetingView(entry: entry)
             } label: {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(entry.title).font(.headline).lineLimit(2)
-                    Text(historyDate(entry.savedAt)).font(.caption).foregroundStyle(.secondary)
+                    Text(entry.title).font(.headline).foregroundStyle(Palette.foreground).lineLimit(2)
+                    Text(historyDate(entry.savedAt)).font(Typography.meta).foregroundStyle(Palette.mutedForeground)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
@@ -170,11 +222,13 @@ struct MeetingHistoryView: View {
                 } label: {
                     Label("제목 변경", systemImage: "pencil")
                 }
+                .foregroundStyle(Palette.primary)
                 Button(role: .destructive) {
                     deleteTarget = entry
                 } label: {
                     Label("삭제", systemImage: "trash")
                 }
+                .foregroundStyle(Palette.onAir)
             }
             .buttonStyle(.borderless)
             .font(.callout)
@@ -282,12 +336,16 @@ private struct MeetingHistorySearchView: View {
                     .disabled(isRebuilding)
                 Text("이 기기에 보관된 회의의 검색 색인만 다시 만듭니다. 저장된 회의는 바뀌지 않습니다.")
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Palette.mutedForeground)
             }
             .padding()
+            .background(Palette.background)
+            Palette.rule.frame(height: 1)
             results
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Palette.surface)
         }
+        .tint(Palette.primary)
         .navigationTitle("이력 검색")
         .onAppear {
             let idle: Bool = if case .idle = status { true } else { false }
@@ -295,7 +353,9 @@ private struct MeetingHistorySearchView: View {
                 archiveChanged = false
                 start(.search)
             } else if term.isEmpty {
+                #if os(macOS)
                 searchFocused = true
+                #endif
             }
         }
         .onDisappear {
@@ -324,8 +384,11 @@ private struct MeetingHistorySearchView: View {
                 } else {
                     List(hits) { hit in
                         resultRow(hit)
+                            .listRowBackground(Palette.surface)
                     }
                     .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
+                    .background(Palette.surface)
                 }
             }
         case .failed(let action, let message):
@@ -353,10 +416,10 @@ private struct MeetingHistorySearchView: View {
             )
         } label: {
             VStack(alignment: .leading, spacing: 4) {
-                Text(hit.field == .title ? hit.text : hit.entry.title).font(.headline)
+                Text(hit.field == .title ? hit.text : hit.entry.title).font(.headline).foregroundStyle(Palette.foreground)
                 Text("\(hit.field.label) · \(historyDate(hit.entry.savedAt))")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(Typography.meta)
+                    .foregroundStyle(Palette.mutedForeground)
                 if hit.field != .title {
                     Text(hit.text).lineLimit(nil)
                 }
@@ -441,9 +504,10 @@ private struct MeetingHistoryRenameView: View {
                 } footer: {
                     Text("저장 시각: \(historyDate(entry.savedAt))")
                 }
-                if let failure { Text(failure).foregroundStyle(.red) }
+                if let failure { Text(failure).foregroundStyle(Palette.onAir) }
             }
             .formStyle(.grouped)
+            .editorialSheetChrome()
             .navigationTitle("제목 변경")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -455,9 +519,9 @@ private struct MeetingHistoryRenameView: View {
                 }
             }
         }
-        .onAppear { titleFocused = true }
         .interactiveDismissDisabled(saving)
         #if os(macOS)
+        .onAppear { titleFocused = true }
         .frame(width: 380, height: 220)
         #endif
     }
@@ -628,11 +692,11 @@ private struct ArchivedMeetingContent: View {
         }
         ScrollViewReader { scroll in
             List {
-                Section("저장 정보") {
+                Section {
                     LabeledContent("저장 시각", value: historyDate(meeting.entry.savedAt))
                     Text("현재 회의와 별개인 보관 사본입니다. 수정안은 직접 적용한 경우에만 반영됩니다.")
                         .font(.callout)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Palette.mutedForeground)
                     if let recording, !MeetingRecordingPlayback.shared.isUnavailable(recording.id) {
                         Button("보관된 녹음 재생", systemImage: "play.circle") { playRecording(0) }
                             .buttonStyle(.borderless)
@@ -641,23 +705,35 @@ private struct ArchivedMeetingContent: View {
                                 .buttonStyle(.borderless)
                         }
                     }
+                } header: {
+                    editorialSectionHeader("저장 정보")
                 }
-                Section("전사") {
+                .listRowBackground(Palette.surface)
+                Section {
                     if snapshot.paragraphs.isEmpty {
-                        Text("저장된 전사 문단이 없습니다.").foregroundStyle(.secondary)
+                        Text("저장된 전사 문단이 없습니다.").foregroundStyle(Palette.mutedForeground)
                     }
                     ForEach(snapshot.paragraphs.enumerated(), id: \.element.id) { index, paragraph in
                         paragraphRow(paragraph, ordinal: index + 1)
                             .id(paragraph.id)
                     }
+                } header: {
+                    editorialSectionHeader("전사")
                 }
+                .listRowBackground(Palette.surface)
                 if snapshot.notes.contains(where: { !$0.isWhitespace }) {
-                    Section("메모") { Text(snapshot.notes) }
+                    Section {
+                        Text(snapshot.notes)
+                    } header: {
+                        editorialSectionHeader("메모")
+                    }
+                    .listRowBackground(Palette.surface)
                 }
                 draftSection(.summary, draft: snapshot.summary, ordinals: ordinals)
                 draftSection(.minutes, draft: snapshot.minutes, ordinals: ordinals)
             }
             .listStyle(.plain)
+            .editorialSheetChrome()
             .textSelection(.enabled)
             .task {
                 if let paragraphDestination {
@@ -684,12 +760,12 @@ private struct ArchivedMeetingContent: View {
             if let translation = paragraph.translation {
                 transcriptText("번역", translation, highlighted: field == .translation)
             }
-            Text(paragraph.status.label).font(.caption).foregroundStyle(.secondary)
+            Text(paragraph.status.label).font(Typography.meta).foregroundStyle(Palette.mutedForeground)
             if let status = paragraph.retranslation.label {
-                Text(status).font(.caption).foregroundStyle(.secondary)
+                Text(status).font(Typography.caption).foregroundStyle(Palette.mutedForeground)
             }
             if paragraph.isTranslationOutdated {
-                Text("전사 변경 전 번역").font(.caption).foregroundStyle(.secondary)
+                Text("전사 변경 전 번역").font(Typography.caption).foregroundStyle(Palette.draft)
             }
             if let recording, !MeetingRecordingPlayback.shared.isUnavailable(recording.id),
                let start = paragraph.startSeconds, start >= 0, start < recording.duration {
@@ -712,24 +788,24 @@ private struct ArchivedMeetingContent: View {
         VStack(alignment: .leading, spacing: 2) {
             if highlighted {
                 Label("\(label) · 검색 일치", systemImage: "magnifyingglass")
-                    .font(.caption)
-                    .foregroundStyle(Color.accentColor)
+                    .font(Typography.meta)
+                    .foregroundStyle(Palette.primary)
             } else {
-                Text(label).font(.caption).foregroundStyle(.secondary)
+                Text(label).font(Typography.caption).foregroundStyle(Palette.mutedForeground)
             }
             Text(value)
         }
         .padding(highlighted ? 6 : 0)
-        .background(highlighted ? Color.accentColor.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 6))
+        .background(highlighted ? Palette.primary.opacity(0.10) : .clear, in: RoundedRectangle(cornerRadius: 6))
     }
 
     @ViewBuilder
     private func draftSection(_ kind: MeetingDraft.Kind, draft: MeetingDraft?, ordinals: [UUID: Int]) -> some View {
         if let draft, !draft.items.isEmpty {
-            Section(kind.label) {
+            Section {
                 ForEach(draft.items) { item in
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(item.section.label).font(.caption).foregroundStyle(.secondary)
+                        Text(item.section.label).font(Typography.caption).foregroundStyle(Palette.mutedForeground)
                         Text(item.text)
                         if item.section == .actions {
                             LabeledContent("담당자", value: item.assignee.isEmpty ? "미확인" : item.assignee)
@@ -738,8 +814,7 @@ private struct ArchivedMeetingContent: View {
                         let references = item.references.compactMap { ordinals[$0]?.formatted() }
                         if !references.isEmpty {
                             Label("근거 문단 \(references.joined(separator: ", "))", systemImage: "text.quote")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .editorialTag(foreground: Palette.primary)
                         }
                         if kind == .minutes {
                             Button("회의록 수정 제안") { requestAmendment(.minutes(item.id), item.text) }
@@ -747,7 +822,10 @@ private struct ArchivedMeetingContent: View {
                         }
                     }
                     .padding(.vertical, 4)
+                    .listRowBackground(Palette.surface)
                 }
+            } header: {
+                editorialSectionHeader(kind.label)
             }
         }
     }

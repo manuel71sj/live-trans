@@ -47,7 +47,7 @@ struct MeetingImportView: View {
             VStack(alignment: .leading, spacing: 0) {
                 Text("원문: \(name(of: source.language)) · 번역: \(name(of: target))")
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Palette.mutedForeground)
                     .padding(.horizontal)
                     .padding(.top)
                 if let importedFile {
@@ -56,6 +56,7 @@ struct MeetingImportView: View {
                     welcome
                 }
             }
+            .editorialSheetChrome()
             .navigationTitle(isAudio ? "오디오 파일 전사" : "자막 가져오기")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -97,10 +98,10 @@ struct MeetingImportView: View {
                      ? "메인 화면에서 선택한 원문 언어 하나로 기기에서 전사한 뒤 번역합니다. 음성 파일은 앱에 저장하지 않으며, 직접 저장할 때만 전사·번역 텍스트와 시간 정보가 회의 이력에 남습니다."
                      : "원문과 번역 언어는 메인 화면에서 선택한 값을 사용합니다. 자막은 기기에서만 번역하며, 직접 저장하기 전까지 회의 이력에 남지 않습니다.")
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Palette.mutedForeground)
                 if let failure {
                     Text(failure)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(Palette.onAir)
                 }
                 if importTask != nil {
                     ProgressView(importProgress)
@@ -113,6 +114,7 @@ struct MeetingImportView: View {
                               systemImage: isAudio ? "waveform" : "doc")
                     }
                     .buttonStyle(.borderedProminent)
+                    .tint(Palette.primary)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -132,7 +134,7 @@ struct MeetingImportView: View {
             } else if sameLanguage {
                 Text("원문과 번역 언어가 같아 원문만 표시합니다.")
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Palette.mutedForeground)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -140,8 +142,11 @@ struct MeetingImportView: View {
 
         List(model.blocks) { block in
             paragraphRow(block)
+                .listRowBackground(Palette.surface)
         }
         .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(Palette.surface)
 
         Button {
             showsHistory = true
@@ -149,6 +154,7 @@ struct MeetingImportView: View {
             Label("회의 이력에 저장…", systemImage: "square.and.arrow.down")
         }
         .buttonStyle(.borderedProminent)
+        .tint(Palette.primary)
         .disabled(model.isFinalizingTranslations)
         .padding()
     }
@@ -156,24 +162,25 @@ struct MeetingImportView: View {
     private func paragraphRow(_ block: SessionModel.Block) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("\(Self.timestamp(block.range.start)) – \(Self.timestamp(block.range.end))")
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
+                .font(Typography.meta)
+                .foregroundStyle(Palette.mutedForeground)
             Text(block.source)
+                .foregroundStyle(Palette.foreground)
             switch block.stage {
             case .original:
                 EmptyView()
             case .translating:
                 Text("번역 중…")
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Palette.mutedForeground)
             case .failed(let message):
                 Text("번역 실패: \(message)")
                     .font(.callout)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(Palette.onAir)
             case .draft, .refined, .retranslated:
                 if let translation = block.translation {
                     Text(translation)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Palette.mutedForeground)
                 }
             }
         }

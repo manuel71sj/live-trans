@@ -24,34 +24,43 @@ struct MeetingSearchView: View {
                         .fixedSize()
                 }
                 .padding()
-                if model.blocks.isEmpty {
-                    ContentUnavailableView("현재 회의에 검색할 문단이 없습니다", systemImage: "text.page")
-                } else if term.isEmpty {
-                    ContentUnavailableView("검색어를 입력하세요", systemImage: "magnifyingglass")
-                } else if hits.isEmpty {
-                    ContentUnavailableView("일치하는 문단이 없습니다", systemImage: "magnifyingglass")
-                } else {
-                    List(hits) { hit in
-                        Button {
-                            openParagraph(hit.id)
-                        } label: {
-                            VStack(alignment: .leading, spacing: 6) {
-                                ForEach(hit.matches) { match in
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(match.id).font(.caption).foregroundStyle(.secondary)
-                                        Text(match.preview).multilineTextAlignment(.leading)
+                .background(Palette.background)
+                Palette.rule.frame(height: 1)
+                Group {
+                    if model.blocks.isEmpty {
+                        ContentUnavailableView("현재 회의에 검색할 문단이 없습니다", systemImage: "text.page")
+                    } else if term.isEmpty {
+                        ContentUnavailableView("검색어를 입력하세요", systemImage: "magnifyingglass")
+                    } else if hits.isEmpty {
+                        ContentUnavailableView("일치하는 문단이 없습니다", systemImage: "magnifyingglass")
+                    } else {
+                        List(hits) { hit in
+                            Button {
+                                openParagraph(hit.id)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    ForEach(hit.matches) { match in
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(match.id).font(Typography.meta).foregroundStyle(Palette.mutedForeground)
+                                            Text(match.preview).foregroundStyle(Palette.foreground).multilineTextAlignment(.leading)
+                                        }
                                     }
                                 }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
+                            .buttonStyle(.plain)
+                            .listRowBackground(Palette.surface)
+                            .accessibilityHint("본창에서 이 문단 열기")
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityHint("본창에서 이 문단 열기")
+                        .listStyle(.plain)
+                        .scrollContentBackground(.hidden)
                     }
-                    .listStyle(.plain)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Palette.surface)
             }
+            .tint(Palette.primary)
             .navigationTitle("현재 회의 검색")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -63,7 +72,9 @@ struct MeetingSearchView: View {
                 }
             }
         }
+        #if os(macOS)
         .onAppear { searchFocused = true }
+        #endif
         .sheet(isPresented: $showsQuestion, onDismiss: {
             guard let destination = questionDestination else { return }
             questionDestination = nil

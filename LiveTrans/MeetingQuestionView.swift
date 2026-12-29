@@ -16,7 +16,7 @@ struct MeetingQuestionView: View {
             Group {
                 if model.sessionID != nil {
                     Form {
-                        Section("질문") {
+                        Section {
                             TextField("현재 회의에 질문하세요", text: $question, axis: .vertical)
                                 .lineLimit(2...5)
                                 .focused($questionFocused)
@@ -29,14 +29,23 @@ struct MeetingQuestionView: View {
                                 }
                             } else {
                                 Button("질문하기", action: prepareQuestion)
+                                    .buttonStyle(.borderedProminent)
+                                    .tint(Palette.primary)
                                     .disabled(question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                             }
+                        } header: {
+                            editorialSectionHeader("질문")
                         }
                         if running == nil {
-                            Section("답변") { answerContent }
+                            Section {
+                                answerContent
+                            } header: {
+                                editorialSectionHeader("답변")
+                            }
                         }
                     }
                     .formStyle(.grouped)
+                    .editorialSheetChrome()
                 } else {
                     ContentUnavailableView("열려 있는 회의가 없습니다", systemImage: "text.page")
                 }
@@ -82,7 +91,7 @@ struct MeetingQuestionView: View {
     private var answerContent: some View {
         switch result {
         case .message(let text):
-            Text(text).foregroundStyle(.secondary)
+            Text(text).foregroundStyle(Palette.mutedForeground)
         case .answer(let answer, let input):
             Text(verbatim: answer.text)
                 .fixedSize(horizontal: false, vertical: true)
@@ -96,22 +105,21 @@ struct MeetingQuestionView: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 4) {
                         Label("문단 \(citation.number)", systemImage: "arrow.up.right")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .editorialTag(foreground: Palette.primary)
                         Text(verbatim: citation.quote)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(EditorialPressButtonStyle())
                 .accessibilityHint("본창에서 이 문단의 원문과 번역 열기")
             }
         case nil:
             Text(model.blocks.isEmpty
                  ? "현재 회의에 확정된 문단이 없습니다."
                  : "현재 회의에서 질문과 관련된 문단만 근거로 사용합니다.")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Palette.mutedForeground)
         }
     }
 
@@ -214,28 +222,35 @@ struct MeetingQuestionView: View {
             let hasModel = !settings.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             NavigationStack {
                 Form {
-                    Section("전송 대상") {
+                    Section {
                         LabeledContent("제공자", value: settings.provider.label)
                         LabeledContent("모델", value: hasModel ? settings.model : "회의 모델 설정에서 모델을 선택하세요")
                         LabeledContent("서버 주소", value: server ?? "회의 모델 설정에서 올바른 주소를 입력하세요")
+                    } header: {
+                        editorialSectionHeader("전송 대상")
                     }
-                    Section("전송할 질문") {
+                    Section {
                         Text(verbatim: request.input.question)
                             .fixedSize(horizontal: false, vertical: true)
                         Text("이번 요청에서 이 질문과 아래 문단의 원문·최신 번역만 전송합니다. 회의 메모, 다른 회의, 오디오, 요약·회의록 편집본이나 제안은 보내지 않습니다.")
                             .font(.callout)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Palette.mutedForeground)
+                    } header: {
+                        editorialSectionHeader("전송할 질문")
                     }
                     ForEach(request.input.passages) { passage in
-                        Section("문단 \(passage.number) · \(passage.id)") {
+                        Section {
                             passageText("원문", text: passage.source)
                             if let translation = passage.translation {
                                 passageText("최신 번역", text: translation)
                             }
+                        } header: {
+                            editorialSectionHeader("문단 \(passage.number) · \(passage.id)")
                         }
                     }
                 }
                 .formStyle(.grouped)
+                .editorialSheetChrome()
                 .navigationTitle("질문 전송 확인")
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
@@ -243,6 +258,7 @@ struct MeetingQuestionView: View {
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("전송 및 답변 받기", action: send)
+                            .tint(Palette.primary)
                             .disabled(server == nil || !hasModel)
                     }
                 }
@@ -254,7 +270,7 @@ struct MeetingQuestionView: View {
 
         private func passageText(_ label: String, text: String) -> some View {
             VStack(alignment: .leading, spacing: 4) {
-                Text(label).font(.caption).foregroundStyle(.secondary)
+                Text(label).font(.caption).foregroundStyle(Palette.mutedForeground)
                 Text(verbatim: text).fixedSize(horizontal: false, vertical: true)
             }
         }
