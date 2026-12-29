@@ -186,15 +186,18 @@ actor MeetingHistoryStore {
                 let location = try meeting.snapshot.apply(proposal)
                 if version == 2 { try db.index(meeting, replacing: location) }
             }
-            let payload = try JSONEncoder().encode(meeting.snapshot)
-            try payload.withUnsafeBytes { bytes in
-                try db.withStatement("UPDATE meetings SET snapshot = ? WHERE id = ?") { statement in
-                    try db.check(sqlite3_bind_blob64(statement, 1, bytes.baseAddress, UInt64(bytes.count), nil))
-                    try db.bind(id.uuidString, at: 2, to: statement)
-                    try db.changeOne(statement)
-                }
-            }
+            try db.writeSnapshot(meeting)
             try Task.checkCancellation()
+            return meeting
+        }
+    }
+
+    func setSpeakerName(_ name: String?, meetingID: UUID, paragraphID: UUID, expected: String?) throws -> SavedMeeting {
+        try withArchive(writing: true) { db, _ in
+            guard var meeting = try db.load(meetingID) else { throw HistoryError.notFound }
+            try meeting.snapshot.setSpeakerName(name, paragraph: paragraphID, expected: expected)
+            // 화자명은 원문이나 검색 색인의 일부가 아니다.
+            try db.writeSnapshot(meeting)
             return meeting
         }
     }
@@ -260,6 +263,17 @@ private struct HistoryDatabase {
 
     func load(_ id: UUID) throws -> SavedMeeting? {
         try withStatement(Self.selectMeeting) { try load(id, using: $0) }
+    }
+
+    func writeSnapshot(_ meeting: SavedMeeting) throws {
+        let payload = try JSONEncoder().encode(meeting.snapshot)
+        try payload.withUnsafeBytes { bytes in
+            try withStatement("UPDATE meetings SET snapshot = ? WHERE id = ?") { statement in
+                try check(sqlite3_bind_blob64(statement, 1, bytes.baseAddress, UInt64(bytes.count), nil))
+                try bind(meeting.entry.id.uuidString, at: 2, to: statement)
+                try changeOne(statement)
+            }
+        }
     }
 
     func load(_ id: UUID, using statement: OpaquePointer) throws -> SavedMeeting? {

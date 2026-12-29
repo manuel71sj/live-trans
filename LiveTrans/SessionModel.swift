@@ -3,6 +3,17 @@ import CryptoKit
 import Observation
 import Speech
 
+enum MeetingInputChannel: String, Codable, Sendable {
+    case microphone, appAudio
+
+    var label: String {
+        switch self {
+        case .microphone: "마이크"
+        case .appAudio: "선택 앱 오디오"
+        }
+    }
+}
+
 @Observable
 @MainActor
 final class SessionModel {
@@ -29,6 +40,8 @@ final class SessionModel {
         var translatedSource: String?
         var stage: Stage = .translating
         var retranslation: Retranslation = .idle
+        var channel: MeetingInputChannel?
+        var speakerName: String?
 
         var effectiveSource: String { edited ?? corrected ?? source }
 
@@ -112,6 +125,11 @@ final class SessionModel {
         notes = text
     }
 
+    func setSpeakerName(_ name: String?, paragraph id: UUID, session: UUID) {
+        guard sessionID == session, let index = blocks.firstIndex(where: { $0.id == id }) else { return }
+        blocks[index].speakerName = name
+    }
+
     func editTranscript(_ text: String, paragraph id: UUID) {
         guard canEditTranscript, let index = blocks.firstIndex(where: { $0.id == id }),
               blocks[index].retranslation != .running else { return }
@@ -171,6 +189,7 @@ final class SessionModel {
     private var pendingStart: CMTime? { segments[flushedCount...].first?.range.start }
     private var pendingEnd: CMTime { segments[flushedCount...].reduce(.zero) { max($0, $1.range.end) } }
     private var sourceLanguage: Locale.Language?
+    private var captureChannel: MeetingInputChannel?
     /// 장치를 바꿀 때 같은 언어로 다시 시작하기 위해 둔다.
     private var locale: Locale?
     private var secondaryLocale: Locale?
@@ -252,6 +271,12 @@ final class SessionModel {
             self.locale = locale
             secondaryLocale = secondary
             sourceLanguage = locale.language
+            switch source {
+            case .microphone: captureChannel = .microphone
+            #if os(macOS)
+            case .app: captureChannel = .appAudio
+            #endif
+            }
             targetLanguage = target
             captureOffset = resumeAt
             segments = []
@@ -536,7 +561,8 @@ final class SessionModel {
                              targetLanguage: Locale.Language, sessionID: UUID, fromSpeech: Bool) {
         let start = range.start
         let isOriginal = language.languageCode == targetLanguage.languageCode
-        let block = Block(language: language, range: range, source: text, stage: isOriginal ? .original : .translating)
+        let block = Block(language: language, range: range, source: text, stage: isOriginal ? .original : .translating,
+                          channel: fromSpeech ? captureChannel : nil)
         let position = blocks.last.map { start < $0.range.start } == true
             ? blocks.firstIndex { start < $0.range.start } ?? blocks.endIndex : blocks.endIndex
         blocks.insert(block, at: position)

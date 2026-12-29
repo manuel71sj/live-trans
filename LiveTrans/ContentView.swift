@@ -49,13 +49,14 @@ struct ContentView: View {
     private enum MeetingEditor: Identifiable {
         case notes(UUID)
         case paragraph(UUID)
+        case speaker(UUID)
         case drafts(UUID)
         case export(UUID)
         case recording(UUID, Double)
 
         var id: UUID {
             switch self {
-            case .notes(let id), .paragraph(let id), .drafts(let id), .export(let id), .recording(let id, _): id
+            case .notes(let id), .paragraph(let id), .speaker(let id), .drafts(let id), .export(let id), .recording(let id, _): id
             }
         }
     }
@@ -232,6 +233,12 @@ struct ContentView: View {
                 MeetingTextEditor(title: "회의 메모", text: model.notes, onSave: { text in
                     model.saveNotes(text, session: id)
                 })
+            case .speaker(let id):
+                if let session = model.sessionID, let block = model.blocks.first(where: { $0.id == id }) {
+                    MeetingSpeakerEditor(channel: block.channel, name: block.speakerName) { name in
+                        model.setSpeakerName(name, paragraph: id, session: session)
+                    }
+                }
             case .paragraph(let id):
                 if let block = model.blocks.first(where: { $0.id == id }) {
                     MeetingTextEditor(title: "전사 편집", text: block.effectiveSource, block: block, onSave: { text in
@@ -434,10 +441,19 @@ struct ContentView: View {
                 ForEach(model.blocks) { block in
                     columns(
                         source: VStack(alignment: .leading, spacing: 8) {
+                            MeetingSpeakerAttribution(channel: block.channel, name: block.speakerName)
                             HStack(alignment: .top) {
                                 Text(block.source)
                                     .foregroundStyle(Palette.foreground)
                                     .frame(maxWidth: .infinity, alignment: .leading)
+                                Button {
+                                    meetingEditor = .speaker(block.id)
+                                } label: {
+                                    Label(block.speakerName == nil ? "화자명 지정" : "화자명 변경", systemImage: "person.crop.circle")
+                                        .labelStyle(.iconOnly)
+                                }
+                                .buttonStyle(.borderless)
+                                .disabled(model.isBusy)
                                 if let recording = model.recording, !MeetingRecordingPlayback.shared.isUnavailable(recording.id),
                                    block.range.start.seconds >= 0, block.range.start.seconds < recording.duration {
                                     Button {

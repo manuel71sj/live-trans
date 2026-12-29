@@ -62,6 +62,8 @@ struct MeetingHistorySnapshot: Codable, Sendable {
         let translatedSource: String?
         let status: TranslationStatus
         let retranslation: RetranslationStatus
+        let channel: MeetingInputChannel?
+        fileprivate(set) var speakerName: String?
 
         // 이전 형식에는 이 표시가 없다. 보관본 수정 전의 번역은 그대로 두되 최신 번역으로 사용하지 않는다.
         private var archivedTranslationOutdated: Bool?
@@ -99,6 +101,8 @@ struct MeetingHistorySnapshot: Codable, Sendable {
             translatedSource = block.translatedSource
             status = TranslationStatus(block.stage)
             retranslation = RetranslationStatus(block.retranslation)
+            channel = block.channel
+            speakerName = block.speakerName
         }
     }
 
@@ -125,6 +129,23 @@ struct MeetingHistorySnapshot: Codable, Sendable {
             }
         }
         throw MeetingHistoryAmendment.AmendmentError.missingTarget
+    }
+
+    mutating func setSpeakerName(_ name: String?, paragraph id: UUID, expected: String?) throws {
+        guard let index = paragraphs.firstIndex(where: { $0.id == id }) else { throw SpeakerNameError.missingParagraph }
+        guard paragraphs[index].speakerName == expected else { throw SpeakerNameError.changed }
+        paragraphs[index].speakerName = name
+    }
+
+    enum SpeakerNameError: LocalizedError {
+        case missingParagraph, changed
+
+        var errorDescription: String? {
+            switch self {
+            case .missingParagraph: "화자명을 바꿀 문단을 찾을 수 없습니다."
+            case .changed: "다른 화면에서 화자명이 바뀌었습니다. 이 창을 닫고 최신 이름에서 다시 편집해 주세요."
+            }
+        }
     }
 
     mutating func apply(_ proposal: MeetingHistoryAmendment.Proposal) throws -> AmendmentLocation {

@@ -497,6 +497,7 @@ struct ArchivedMeetingView: View {
     @State private var recording: MeetingRecordingEntry?
     @State private var recordingTime: Double?
     @State private var retranscribing: SavedMeeting?
+    @State private var speakerTarget: MeetingHistorySnapshot.Paragraph?
 
     private enum Archive { case loading, loaded(SavedMeeting), failed(String) }
 
@@ -524,7 +525,8 @@ struct ArchivedMeetingView: View {
             case .loaded(let meeting):
                 let targetParagraph = amended ? nil : paragraphDestination
                 ArchivedMeetingContent(meeting: meeting, paragraphDestination: targetParagraph, recording: recording,
-                                       playRecording: { recordingTime = $0 }, retranscribe: { retranscribing = meeting }) { target, text in
+                                       playRecording: { recordingTime = $0 }, retranscribe: { retranscribing = meeting },
+                                       editSpeaker: { speakerTarget = $0 }) { target, text in
                     amendment = MeetingHistoryAmendment.Source(entry: meeting.entry, target: target, text: text)
                 }
             case .failed(let message):
@@ -544,8 +546,8 @@ struct ArchivedMeetingView: View {
         .sheet(isPresented: Binding(get: { amendment != nil }, set: { if !$0 { amendment = nil } })) {
             if let amendment {
                 MeetingHistoryAmendmentView(source: amendment) { updated in
-                    archive = .loaded(updated)
                     amended = true
+                    present(updated)
                     onAmendmentApplied()
                 }
             }
@@ -559,9 +561,21 @@ struct ArchivedMeetingView: View {
         .sheet(isPresented: Binding(get: { retranscribing != nil }, set: { if !$0 { retranscribing = nil } })) {
             if let retranscribing {
                 MeetingRetranscriptionView(meeting: retranscribing) { updated in
-                    archive = .loaded(updated)
                     amended = true
+                    present(updated)
                     onAmendmentApplied()
+                }
+            }
+        }
+        .sheet(item: $speakerTarget) { paragraph in
+            MeetingSpeakerEditor(channel: paragraph.channel, name: paragraph.speakerName) { name in
+                do {
+                    let updated = try await MeetingHistoryStore.local.setSpeakerName(
+                        name, meetingID: entry.id, paragraphID: paragraph.id, expected: paragraph.speakerName)
+                    present(updated)
+                } catch MeetingHistorySnapshot.SpeakerNameError.changed {
+                    await load()
+                    throw MeetingHistorySnapshot.SpeakerNameError.changed
                 }
             }
         }
@@ -580,14 +594,18 @@ struct ArchivedMeetingView: View {
         do {
             let meeting = try await MeetingHistoryStore.local.load(entry.id)
             guard !Task.isCancelled else { return }
-            if let expectedEvidence, !HistoryQuestion.matches(expectedEvidence, in: meeting) {
-                archive = .failed("인용한 근거 문단이 바뀌었습니다. 이전 화면에서 다시 질문해 주세요.")
-                return
-            }
-            archive = .loaded(meeting)
+            present(meeting)
         } catch {
             guard !Task.isCancelled else { return }
             archive = .failed(error.localizedDescription)
+        }
+    }
+
+    private func present(_ meeting: SavedMeeting) {
+        if !amended, let expectedEvidence, !HistoryQuestion.matches(expectedEvidence, in: meeting) {
+            archive = .failed("인용한 근거 문단이 바뀌었습니다. 이전 화면에서 다시 질문해 주세요.")
+        } else {
+            archive = .loaded(meeting)
         }
     }
 }
@@ -598,6 +616,7 @@ private struct ArchivedMeetingContent: View {
     let recording: MeetingRecordingEntry?
     let playRecording: (Double) -> Void
     let retranscribe: () -> Void
+    let editSpeaker: (MeetingHistorySnapshot.Paragraph) -> Void
     let requestAmendment: (MeetingHistoryAmendment.Target, String) -> Void
 
     var body: some View {
@@ -654,6 +673,7 @@ private struct ArchivedMeetingContent: View {
         let edited = paragraph.edited.flatMap { $0 == (paragraph.corrected ?? paragraph.source) ? nil : $0 }
         return VStack(alignment: .leading, spacing: 8) {
             Text("문단 \(ordinal)").font(.headline)
+            MeetingSpeakerAttribution(channel: paragraph.channel, name: paragraph.speakerName)
             transcriptText("원문", paragraph.source, highlighted: field == .source && corrected == nil && edited == nil)
             if let corrected {
                 transcriptText("교정본", corrected, highlighted: field == .source && edited == nil)
@@ -676,6 +696,10 @@ private struct ArchivedMeetingContent: View {
                 Button("이 문단 시점 재생", systemImage: "play.circle") { playRecording(start) }
                     .buttonStyle(.borderless)
             }
+            Button(paragraph.speakerName == nil ? "화자명 지정" : "화자명 변경", systemImage: "person.crop.circle") {
+                editSpeaker(paragraph)
+            }
+            .buttonStyle(.borderless)
             Button("전사 수정 제안") {
                 requestAmendment(.paragraph(paragraph.id), paragraph.edited ?? paragraph.corrected ?? paragraph.source)
             }
