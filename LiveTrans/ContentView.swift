@@ -47,10 +47,11 @@ struct ContentView: View {
         case notes(UUID)
         case paragraph(UUID)
         case drafts(UUID)
+        case export(UUID)
 
         var id: UUID {
             switch self {
-            case .notes(let id), .paragraph(let id), .drafts(let id): id
+            case .notes(let id), .paragraph(let id), .drafts(let id), .export(let id): id
             }
         }
     }
@@ -137,6 +138,13 @@ struct ContentView: View {
                 }
                 .disabled(model.sessionID == nil)
                 Button {
+                    if let id = model.sessionID { meetingEditor = .export(id) }
+                } label: {
+                    Label("Markdown 내보내기", systemImage: "square.and.arrow.up")
+                        .labelStyle(.iconOnly)
+                }
+                .disabled(model.sessionID == nil)
+                Button {
                     #if os(macOS)
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(allSourceText, forType: .string)
@@ -182,6 +190,8 @@ struct ContentView: View {
         }
         .sheet(item: $meetingEditor, onDismiss: revealParagraphDestination) { editor in
             switch editor {
+            case .export:
+                MeetingMarkdownExportView(model: model)
             case .drafts:
                 MeetingDraftView(model: model) { id in
                     paragraphDestination = id
