@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>anarlog와 LiveTrans 기능 비교</title>
+<style>
+/*STYLE*/
+</style>
+</head>
+<body>
+<!--ICONS-->
+<div class="toolbar">
+  <span class="toolbar-id">ANARLOG / LIVETRANS</span>
+  <button type="button" class="btn" data-print>인쇄</button>
+</div>
+
+<header class="doc-head">
+  <h1>anarlog와 LiveTrans 기능 비교</h1>
+  <p class="subtitle">두 앱의 실시간 전사·번역, 회의 기록, 연동 범위를 비교하고 LiveTrans에 가져올 기능의 우선순위를 제안합니다.</p>
+  <dl class="meta">
+    <div><dt>비교 대상</dt><dd>anarlog · LiveTrans</dd></div>
+    <div><dt>기준</dt><dd>데스크톱 중심</dd></div>
+    <div><dt>판정 근거</dt><dd>소스 · 저장소 문서</dd></div>
+    <div class="status"><dt>검토 범위</dt><dd><svg class="ic" aria-hidden="true"><use href="#i-status"/></svg>정적 분석</dd></div>
+  </dl>
+  <nav class="toc" aria-labelledby="toc-t">
+    <p class="toc-title" id="toc-t">목차</p>
+    <ol>
+      <li><a href="#c1">핵심 차이</a></li>
+      <li><a href="#c2">오디오·전사·번역</a></li>
+      <li><a href="#c3">회의 기록·활용</a></li>
+      <li><a href="#c4">플랫폼·연동</a></li>
+      <li><a href="#c6">LiveTrans 도입 우선순위</a></li>
+      <li><a href="#c5">판정 근거</a></li>
+    </ol>
+  </nav>
+</header>
+
+<main>
+  <section class="sec" id="c1">
+    <h2>핵심 차이</h2>
+    <p class="lead"><mark>LiveTrans는 회의를 들으면서 번역을 읽는 앱이고, anarlog는 회의를 기록하고 나중에 검색·공유하는 앱입니다.</mark> 둘 다 실시간 전사를 제공하지만, 전사 이후의 작업이 다릅니다.</p>
+    <p><b>대체 여부는 번역이 필요한 시점으로 판단합니다.</b> 일본어 회의를 한국어로 따라 읽어야 한다면 LiveTrans가 맞습니다. 회의 후에 발언을 찾아보거나 기록을 넘겨야 한다면 anarlog가 맞습니다. 두 작업이 모두 필요하면, 한 앱의 요약이나 복사 기능을 다른 앱의 핵심 기능과 동일하게 보지 않아야 합니다.</p>
+    <p><b>판정 표기.</b> ‘—’는 검토한 제품 경로와 문서에서 동등한 기능을 확인하지 못했다는 뜻입니다. ‘Pro’는 anarlog의 유료 요금제입니다. 앱 실행, 정확도, 지연 시간, 전체 플랫폼 동작은 검증하지 않았습니다.</p>
+  </section>
+
+  <section class="sec" id="c2">
+    <h2>오디오·전사·번역</h2>
+    <div class="tbl-wrap" tabindex="0" role="region" aria-labelledby="matrix-live">
+      <table>
+        <caption id="matrix-live">회의 중 기능 매트릭스</caption>
+        <thead><tr><th scope="col">기능</th><th scope="col">LiveTrans</th><th scope="col">anarlog</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">오디오 입력</th><td>마이크 또는 입력 장치 하나.<br>macOS에서 가상 오디오 장치 선택·전환 가능.<br>iOS는 시스템이 선택한 입력을 사용합니다.</td><td>마이크와 시스템 오디오를 직접 캡처합니다.<br>일반 데스크톱 녹음은 회의 봇을 추가하지 않습니다.</td></tr>
+          <tr><th scope="row">전사 모델·시점</th><td>Apple Speech의 <code>SpeechAnalyzer</code>로<br>진행 중 원문과 확정 원문을 표시합니다.<br>전사 제공자 교체는 지원하지 않습니다.</td><td>제공자·모델에 따라 실시간 또는 녹음 후 전사.<br>지원되는 Apple Silicon Mac의 온디바이스 실시간,<br>Whisper 일괄 전사, 외부 제공자 등을 지원합니다.</td></tr>
+          <tr><th scope="row">다국어 발언</th><td>주 언어와 선택적 보조 한국어를 병렬 전사.<br>겹치는 일본어·한국어 결과는 시간·신뢰도로 판정합니다.</td><td>추가 발화 언어를 모델에 지정할 수 있습니다.<br>지원 범위는 모델에 따르며 Apple Speech는 한 번에 한 언어입니다.</td></tr>
+          <tr><th scope="row">실시간 번역</th><td><b>원문·번역을 문단별로 나란히 표시.</b><br>Apple Translation으로 1차 번역을 만들고<br>목표 언어와 같은 발언은 그대로 표시합니다.</td><td>— 원문 전사 보기와 요약·채팅 언어 설정은 있습니다.<br>전사와 번역을 실시간으로 나란히 보여 주는 경로는<br>확인되지 않았습니다.</td></tr>
+          <tr><th scope="row">AI 보정</th><td>전사 보정은 번역 전 선택 사항입니다.<br>1차 번역 뒤에는 직전 문단을 참고해 후보정합니다.<br>후보정이 실패하면 1차 번역을 유지합니다.</td><td>전사 어휘 설정과 녹음 후 전사 수정·재전사를 지원합니다.<br>채팅에서도 검토 후 적용할 수정안을 제안할 수 있습니다.<br>— 실시간 번역 후보정에 해당하는 단계는 확인되지 않았습니다.</td></tr>
+          <tr><th scope="row">오프라인·외부 처리</th><td>모델·언어팩 준비 후 전사와 1차 번역은 온디바이스.<br>보정만 Apple Intelligence, OpenAI, Claude,<br>OpenAI 호환 로컬 서버 중에서 선택합니다.</td><td>전사와 요약·채팅 제공자를 따로 선택합니다.<br>호환되는 로컬 모델을 미리 준비하면 오프라인 처리 가능.<br>호스팅 모델·웹 검색은 해당 요청을 외부로 보냅니다.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="sec" id="c3">
+    <h2>회의 기록·활용</h2>
+    <div class="tbl-wrap" tabindex="0" role="region" aria-labelledby="matrix-notes">
+      <table>
+        <caption id="matrix-notes">세션 종료 후 기능 매트릭스</caption>
+        <thead><tr><th scope="col">기능</th><th scope="col">LiveTrans</th><th scope="col">anarlog</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">녹음 보관·재생</th><td>— 입력 오디오는 전사 스트림에 전달하며<br>녹음 파일 보관·재생 경로는 확인되지 않았습니다.</td><td>보관 설정에 따라 녹음을 로컬 파일로 저장합니다.<br>보관 중인 오디오를 재생하거나 다시 전사할 수 있습니다.</td></tr>
+          <tr><th scope="row">전사 이력·화자</th><td>현재 세션의 전사·번역을 화면에서 확인합니다.<br>— 회의 이력, 화자 구분·편집은 확인되지 않았습니다.</td><td>회의 노트·전사를 로컬 SQLite에 보관합니다.<br>전사 텍스트를 편집하고 화자를 참가자에 연결할 수 있습니다.</td></tr>
+          <tr><th scope="row">요약·검색·질의</th><td>— 회의 요약, 노트 검색, 회의 내용 질의는<br>확인되지 않았습니다.</td><td>메모와 전사를 바탕으로 요약을 생성합니다.<br>요약 템플릿, 회의 검색, 회의 내용을 참조하는 채팅을 지원합니다.</td></tr>
+          <tr><th scope="row">가져오기</th><td>— 오디오·자막 파일 가져오기는<br>확인되지 않았습니다.</td><td>오디오 파일을 가져와 전사하거나<br>WebVTT·SubRip 자막을 회의 전사로 가져올 수 있습니다.</td></tr>
+          <tr><th scope="row">내보내기</th><td>확정된 원문 전체를 클립보드에 복사.<br>원문·번역 텍스트를 선택해 복사할 수 있습니다.</td><td>메모·요약·전사를 선택해<br>PDF·텍스트·Markdown·Org 파일로 내보냅니다.</td></tr>
+          <tr><th scope="row">공유·동기화</th><td>— 공유 링크와 기기 간 동기화는<br>확인되지 않았습니다.</td><td>Pro에서 요약 공유 링크와 암호화된 노트 동기화 제공.<br>오디오 공유는 별도 선택이며 녹음 파일은 기기 간 동기화와 구분됩니다.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="sec" id="c4">
+    <h2>플랫폼·연동</h2>
+    <div class="tbl-wrap" tabindex="0" role="region" aria-labelledby="matrix-platform">
+      <table>
+        <caption id="matrix-platform">배포 및 외부 연동 매트릭스</caption>
+        <thead><tr><th scope="col">기능</th><th scope="col">LiveTrans</th><th scope="col">anarlog</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">데스크톱</th><td>macOS 27 이상, Apple Silicon.<br>GitHub Releases 배포와 Sparkle 업데이트.</td><td>macOS 15 이상(Apple Silicon·Intel),<br>Windows·Linux(베타). 전사 모델 가용성은 OS와 기기에 따릅니다.</td></tr>
+          <tr><th scope="row">모바일</th><td>iPhone·iPad용 iOS 27 타깃.<br>README 기준 Xcode 직접 설치, 공개 배포 기재 없음.</td><td>iOS·Android 앱과 watchOS 동반 앱 소스가 있습니다.<br>모바일의 배포 상태와 데스크톱 기능 동등성은 확인 범위 밖입니다.</td></tr>
+          <tr><th scope="row">캘린더·자동 녹음</th><td>앱에서 ‘시작’·‘중지’를 직접 누릅니다.<br>— 일정 연동·자동 녹음은 확인되지 않았습니다.</td><td>Apple Calendar·Google Calendar·Outlook 연결.<br>회의 감지·알림을 제공하며 예약 자동 녹음·참가는 Pro입니다.</td></tr>
+          <tr><th scope="row">다른 앱에 받아쓰기</th><td>— 다른 앱의 입력 필드에<br>전사 자동 삽입은 확인되지 않았습니다.</td><td>Pro의 데스크톱 받아쓰기 단축키로<br>포커스된 입력 필드에 텍스트를 삽입합니다.</td></tr>
+          <tr><th scope="row">에이전트·업무 자동화</th><td>외부 LLM 연결은 보정에 사용합니다.<br>— 회의 데이터용 CLI·MCP는 확인되지 않았습니다.</td><td>로컬 CLI·MCP로 회의 자료를 검색·조회할 수 있습니다.<br>별도 Pro 자동화로 Slack·Notion·Linear 등에 연결합니다.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="sec" id="c6">
+    <h2>LiveTrans 도입 우선순위</h2>
+    <p><b>선정 기준.</b> 회의 중 번역을 놓치게 만드는 문제부터 해결하고, 이미 만든 결과를 쉽게 가져갈 수 있게 합니다. 자동 저장이나 외부 전송이 필요한 기능은 뒤로 둡니다. 아래 순서는 제안이며 구현 상태나 일정이 아닙니다.</p>
+    <div class="tbl-wrap" tabindex="0" role="region" aria-labelledby="matrix-priorities">
+      <table>
+        <caption id="matrix-priorities">anarlog에서 참고할 기능과 첫 도입 범위</caption>
+        <thead><tr><th scope="col">우선순위·기능</th><th scope="col">도입 이유와 첫 범위</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">P0 · 최우선<br>macOS 시스템 오디오</th><td><b>헤드폰으로 듣는 온라인 회의도 번역합니다.</b> 가상 오디오 장치 없이 사용자가 선택한 회의 앱의 소리를 기존 전사 경로에 연결합니다. 캡처 대상을 표시하고 권한 거부 시 기존 마이크 모드는 그대로 제공합니다. 녹음 파일은 저장하지 않습니다.</td></tr>
+          <tr><th scope="row">P1 · 우선<br>플로팅 번역 자막</th><td><b>회의 화면을 보면서 번역을 읽습니다.</b> anarlog의 작은 전사 창을 참고해 최근 문단의 번역과 듣기 상태를 macOS의 별도 창에 표시합니다. 원문·번역 전체는 기존 메인 창에서 봅니다.</td></tr>
+          <tr><th scope="row">P1 · 우선<br>원문·번역 내보내기</th><td><b>번역을 문단마다 따로 복사하지 않아도 됩니다.</b> 세션을 중지한 뒤 원문과 번역을 짝지어 Markdown으로 내보냅니다. 후보정이 없으면 1차 번역을 사용하고, 번역하지 못한 문단은 원문과 상태를 남깁니다.</td></tr>
+          <tr><th scope="row">P2 · 다음<br>사용자 용어집</th><td><b>반복되는 이름·약어의 표기를 맞춥니다.</b> 원어와 선호 번역을 등록해 기존 보정 단계의 문맥으로 제공합니다. 용어집 때문에 외부 호출을 추가하거나, 보정이 꺼진 설정에서 호출을 새로 시작하지 않습니다.</td></tr>
+          <tr><th scope="row">P2 · 다음<br>로컬 세션 이력</th><td><b>파일을 따로 관리하지 않고 이전 번역을 다시 엽니다.</b> 내보내기만으로 부족할 때, 사용자가 명시적으로 저장한 세션의 텍스트만 다시 열고 삭제할 수 있게 합니다. 자동 저장·녹음 보관·동기화는 포함하지 않습니다.</td></tr>
+          <tr><th scope="row">P3 · 수요 확인 후<br>종료 후 요약</th><td><b>긴 회의에서 결정·할 일을 빠르게 찾습니다.</b> 수요가 확인되면 사용자가 요청한 세션만 요약하고 근거 문단을 표시합니다. 기본은 온디바이스로 두고, 실시간 번역과는 별도로 실행합니다.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><b>지금은 보류합니다.</b> 자동 녹음·캘린더 연동, 음성 보관·화자 분리, 클라우드 공유·동기화, 회의 채팅·MCP는 실시간 번역보다 회의 기록 관리에 가깝습니다. 반복적으로 필요한 사용 사례가 확인되기 전에는 저장 범위와 권한을 넓히지 않습니다.</p>
+  </section>
+
+  <section class="sec" id="c5">
+    <h2>판정 근거</h2>
+    <ul>
+      <li><b>LiveTrans 전사·번역.</b> <a href="../LiveTrans/Transcriber.swift"><code>Transcriber.swift</code></a>의 입력·음성 분석, <a href="../LiveTrans/SessionModel.swift"><code>SessionModel.swift</code></a>의 언어 판정·문단 처리, <a href="../LiveTrans/Translator.swift"><code>Translator.swift</code></a>의 번역·보정, <a href="../LiveTrans/ContentView.swift"><code>ContentView.swift</code></a>의 표시·복사를 확인했습니다.</li>
+      <li><b>LiveTrans 플랫폼.</b> <a href="../project.yml"><code>project.yml</code></a>의 macOS·iOS 타깃과 <a href="../README.md"><code>README.md</code></a>의 설치·배포 안내를 대조했습니다.</li>
+      <li><b>anarlog 전사·언어.</b> 데스크톱의 <a href="../../anarlog/apps/desktop/src/meeting/capture.rs"><code>capture.rs</code></a>, <a href="../../anarlog/apps/desktop/src/meeting/floating.rs"><code>floating.rs</code></a>와 <a href="../../anarlog/docs/meetings.mdx"><code>meetings.mdx</code></a>, <a href="../../anarlog/docs/languages.mdx"><code>languages.mdx</code></a>, <a href="../../anarlog/docs/offline.mdx"><code>offline.mdx</code></a>를 대조했습니다.</li>
+      <li><b>anarlog 회의 기록.</b> 데스크톱의 <a href="../../anarlog/apps/desktop/src/meeting/speaker.rs"><code>speaker.rs</code></a>, <a href="../../anarlog/apps/desktop/src/meeting/upload.rs"><code>upload.rs</code></a>, <a href="../../anarlog/apps/desktop/src/product/local/export.rs"><code>export.rs</code></a>와 <a href="../../anarlog/docs/notes.mdx"><code>notes.mdx</code></a>, <a href="../../anarlog/docs/chat.mdx"><code>chat.mdx</code></a>, <a href="../../anarlog/docs/sharing.mdx"><code>sharing.mdx</code></a>, <a href="../../anarlog/docs/sync.mdx"><code>sync.mdx</code></a>를 확인했습니다.</li>
+      <li><b>anarlog 플랫폼·연동.</b> <a href="../../anarlog/README.md"><code>README.md</code></a>의 설치·CLI·MCP와 <a href="../../anarlog/apps/mobile/package.json"><code>apps/mobile/package.json</code></a>의 빌드 구성을 확인했습니다. 요금제·OS별 조건은 <a href="../../anarlog/docs/calendar.mdx"><code>calendar.mdx</code></a>, <a href="../../anarlog/docs/automatic-capture.mdx"><code>automatic-capture.mdx</code></a>, <a href="../../anarlog/docs/dictation.mdx"><code>dictation.mdx</code></a>, <a href="../../anarlog/docs/automations.mdx"><code>automations.mdx</code></a>를 따릅니다.</li>
+    </ul>
+    <p><b>범위 제외.</b> <a href="../../anarlog/enterprise/README.md"><code>enterprise/</code></a>의 상용 회의 캡처 연동은 일반 데스크톱 캡처와 구분하여 판정에서 제외했습니다. 근거 링크는 원래 로컬 저장소 배치에서 열립니다.</p>
+  </section>
+</main>
+
+<footer class="doc-foot">
+  <p>anarlog · LiveTrans / 로컬 저장소 기능 비교</p>
+</footer>
+<script>
+/*SCRIPT*/
+</script>
+</body>
+</html>

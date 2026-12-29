@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LiveTrans 단계별 기능 이식 기획</title>
+<style>
+/*STYLE*/
+</style>
+</head>
+<body>
+<!--ICONS-->
+<div class="toolbar">
+  <span class="toolbar-id">LIVETRANS / 기능 이식 기획</span>
+  <button type="button" class="btn" data-print>인쇄</button>
+</div>
+<header class="doc-head">
+  <h1>LiveTrans 단계별 기능 이식 기획</h1>
+  <p class="subtitle">anarlog의 제품 기능과 구현을 검토해, 실시간 번역에서 회의록·검색·질의로 확장하는 순서를 정합니다.</p>
+  <dl class="meta">
+    <div><dt>기획 대상</dt><dd>LiveTrans · anarlog</dd></div>
+    <div><dt>우선 플랫폼</dt><dd>macOS · iOS 공통 기능 분리</dd></div>
+    <div><dt>기획 범위</dt><dd>도입 · 조건부 · 제외</dd></div>
+    <div class="status"><dt>문서 상태</dt><dd><svg class="ic" aria-hidden="true"><use href="#i-status"/></svg>기획안</dd></div>
+  </dl>
+  <nav class="toc" aria-labelledby="toc-t">
+    <p class="toc-title" id="toc-t">목차</p>
+    <ol>
+      <li><a href="#direction">제품 방향·구현 순서</a></li>
+      <li><a href="#phase-0">단계 0 · 세션 기반</a></li>
+      <li><a href="#phase-1">단계 1 · 회의 중 번역</a></li>
+      <li><a href="#phase-2">단계 2 · 회의록·현재 검색</a></li>
+      <li><a href="#phase-3">단계 3 · 이력·검색·질의</a></li>
+      <li><a href="#phase-4">단계 4 · 오디오·자막 활용</a></li>
+      <li><a href="#phase-5">단계 5 · 연동·자동화</a></li>
+      <li><a href="#tinyasr-poc">TinyASR PoC · 적용 판정</a></li>
+      <li><a href="#inventory">기능군별 도입 판정</a></li>
+      <li><a href="#sources">이식 원칙·근거</a></li>
+    </ol>
+  </nav>
+</header>
+<main>
+  <section class="sec" id="direction">
+    <h2>제품 방향과 구현 순서</h2>
+    <p class="lead"><mark>회의 중에는 원문과 번역을 놓치지 않고, 회의가 끝나면 같은 문단을 찾아 회의록을 만들고 질문할 수 있게 합니다.</mark></p>
+    <p><b>회의록은 내보내기와 별개입니다.</b> 내보내기는 원문·번역을 보존하고, 요약은 핵심을 줄여 보여 주고, 회의록은 결정·할 일·미결 사항을 검토 가능한 문서로 남깁니다. 현재 회의 검색과 회의록은 로컬 보관함이나 계정 없이 먼저 도입합니다.</p>
+    <p><b>구현 순서.</b> 단계 0을 마친 뒤 단계 1과 단계 2를 진행합니다. 단계 1의 오디오 권한·장치 검증이 늦어져도, 기존 마이크 입력으로 단계 2를 먼저 출시할 수 있습니다. 단계 3의 현재 회의 질의는 단계 2의 문단 근거를 사용하며, 여러 회의에 걸친 질의만 단계 3의 이력·색인을 기다립니다. 단계 4는 확정 문단과 이력을 재사용하고, 단계 5는 실제 연동 수요가 확인된 항목만 엽니다.</p>
+    <aside class="note note-info">
+      <p class="note-title"><svg class="ic" aria-hidden="true"><use href="#i-info"/></svg>판정 단위</p>
+      <p>저장소에 노출된 사용자 기능과 주요 구현 방식이 대상입니다. 내부 설정값이나 플랫폼별 옵션을 일대일로 복제하지 않습니다.</p>
+    </aside>
+    <p><b>기본 정책.</b> 실시간 전사와 1차 번역은 현행처럼 온디바이스로 유지합니다. 오디오 저장·자동 캡처는 기본으로 켜지 않으며, 회의록·질의에 쓸 모델 선택은 기존 보정 설정과 분리합니다. 클라우드나 외부 모델이 없더라도 듣기·번역·검색·수동 편집·내보내기는 동작합니다.</p>
+  </section>
+
+  <section class="sec" id="phase-0">
+    <h2>단계 0 · 세션 기반과 회귀 기준</h2>
+    <p><b>목표.</b> 캡처·번역·보정이 비동기로 진행돼도 같은 문단을 검색 결과, 회의록, 내보내기에서 가리킬 수 있게 합니다. 이 단계에서는 새 영구 저장소를 도입하지 않습니다.</p>
+    <ol class="steps">
+      <li><b>현행 동작을 고정합니다.</b> 기존 마이크 입력, 일본어·한국어 혼용, 같은 언어 통과, 입력 전환, 마지막 문단 처리, 후보정 실패 후 1차 번역 유지에 대한 재현용 입력과 기대 결과를 마련합니다.</li>
+      <li><b>세션과 문단에 안정적인 식별자를 둡니다.</b> 문단의 발화 언어와 세션 기준 구간, 원전사·보정 전사·1차 번역·후보정·실패 상태를 구분합니다. 장치 전환으로 분석기 시간이 다시 시작돼도 세션의 시간 순서는 유지합니다.</li>
+      <li><b>캡처 종료와 결과 확정을 분리합니다.</b> <code>Transcriber</code>는 입력 종료와 마지막 전사를, <code>SessionModel</code>은 세션·문단 상태를 소유합니다. 종료 뒤 후보정 대기 중이라는 상태를 노출하고, 내보내기·회의록은 사용자가 고른 시점의 확정본을 사용합니다. 늦은 응답은 새 세션이나 이미 생성한 결과를 조용히 바꾸지 않습니다.</li>
+    </ol>
+    <p><b>완료 기준.</b> 취소·장치 전환·종료 직후 다시 시작한 경우에도 문단을 중복하거나 섞지 않습니다. 번역 실패 메시지를 번역 본문으로 내보내지 않고, 후보정 실패 또는 지연으로 다음 문단의 1차 번역을 막지 않습니다. 기존 실시간 사용 경로와 지연 기준을 같은 입력으로 비교합니다.</p>
+  </section>
+
+  <section class="sec" id="phase-1">
+    <h2>단계 1 · 회의 중 번역의 접근성과 안정성</h2>
+    <p><b>선행 조건.</b> 단계 0. macOS에서 시스템 오디오와 플로팅 창을 먼저 제공합니다. iOS에는 다른 앱 오디오 캡처를 약속하지 않고 기존 시스템 입력을 유지합니다.</p>
+    <ol class="steps">
+      <li><b>회의 앱 오디오를 직접 받습니다.</b> anarlog의 Core Audio 탭과 수집 수명 관리 방식을 참고하되 현재 Swift 전사 경로에 맞춰 구현합니다. 마이크와 사용자가 지정한 앱 오디오 모드를 분리합니다. 앱 단위 선택·격리가 지원되는지를 먼저 실기기에서 확인하고, 지원하지 않을 때 전체 시스템 소리로 조용히 바꾸지 않습니다.</li>
+      <li><b>중단의 원인을 보여 줍니다.</b> 권한 거부, 선택한 앱 종료, 출력 장치 변경, 무음과 실제 수집 중단을 구분합니다. 중지하면 탭과 장치를 해제합니다. 마이크와 상대음 동시 캡처는 각각의 시간축과 스피커 에코를 검증한 뒤에만 추가합니다.</li>
+      <li><b>플로팅 번역을 제공합니다.</b> 최근 번역과 입력 상태를 별도 창에서 표시하고, 현재 문단을 본창에서 열 수 있게 합니다. 기존 화면의 줄 맞춤·스크롤을 유지하며 같은 세션을 한 번만 전사합니다.</li>
+      <li><b>용어집을 기존 보정에 연결합니다.</b> 사용자가 입력한 이름·약어·선호 번역 중 문단에 관련된 항목만 보정 문맥에 넣습니다. 보정이 꺼져 있으면 새 모델 호출을 시작하지 않습니다. <a href="#tinyasr-poc">TinyASR PoC</a>는 독립 평가로 병행하고, 혼용 회의와 배포 조건을 통과하기 전에는 Apple Speech를 교체하지 않습니다.</li>
+    </ol>
+    <p><b>완료 기준.</b> macOS 실기기에서 가상 장치 없이 헤드폰으로 듣는 회의의 번역을 확인합니다. 선택하지 않은 앱 소리, 권한 거부 시 수집, 종료 뒤 장치 점유, 플로팅 창 때문에 늘어난 전사 호출이 없어야 합니다. 내장 출력과 Bluetooth 전환에서 오디오 상태와 실제 입력이 일치해야 합니다.</p>
+  </section>
+
+  <section class="sec" id="phase-2">
+    <h2>단계 2 · 현재 회의 검색·요약·회의록</h2>
+    <p><b>선행 조건.</b> 단계 0만 필요합니다. 세션 메모리에 있는 확정 문단을 사용하므로 저장소, 오디오 파일, 계정, 시스템 오디오가 없어도 먼저 출시할 수 있습니다.</p>
+    <ol class="steps">
+      <li><b>현재 회의에서 찾습니다.</b> 원문·번역의 일치 항목을 표시하고 해당 문단으로 이동합니다. 제목 검색이나 전체 회의 검색과 혼동되지 않도록 범위를 화면에 표시합니다.</li>
+      <li><b>메모와 문단을 검토합니다.</b> 사용자가 메모를 추가하고 종료 후 전사 오인식을 수정합니다. 최초 전사는 남겨 두고, 원문 수정 시 해당 번역이 이전 원문 기준임을 표시합니다. 필요한 문단만 다시 번역합니다.</li>
+      <li><b>요약과 회의록을 요청해서 만듭니다.</b> 요약은 핵심 발언, 회의록은 결정·할 일·미결 사항을 중심으로 생성합니다. 간단한 회의록 템플릿을 시작점으로 삼고, 각 항목을 뒷받침하는 문단으로 이동할 수 있게 합니다. 언급되지 않은 담당자·기한은 ‘미확인’으로 남깁니다. 생성·재생성은 수정 가능한 초안으로 열고 기존 편집본은 사용자가 채택하기 전까지 바꾸지 않습니다.</li>
+      <li><b>필요한 결과를 내보냅니다.</b> 원문·번역 짝, 요약, 편집한 회의록을 선택해 Markdown으로 저장합니다. 최신 확정 스냅숏을 사용해 진행 중·실패 문단도 상태로 표시합니다. 같은 위치에 임시 파일로 기록한 뒤 완료 시 교체해 부분 파일이 완성본처럼 남지 않게 합니다.</li>
+    </ol>
+    <p><b>완료 기준.</b> 저장하지 않은 혼합 언어 회의에서 원문·번역을 각각 찾고, 요약·회의록을 별도로 만들고, 문단 근거를 열어 고친 뒤 파일로 저장할 수 있습니다. 근거 없음, 빈 세션, 모델 사용 불가, 생성 중 취소, 저장 실패에도 원전사와 기존 편집본이 보존됩니다. 모델이 없으면 수동 회의록 편집과 내보내기가 가능합니다.</p>
+  </section>
+
+  <section class="sec" id="phase-3">
+    <h2>단계 3 · 로컬 이력과 근거 기반 질의</h2>
+    <p><b>선행 조건.</b> 단계 2. 현재 회의 질의를 먼저 제공할 수 있습니다. 이전 회의 검색은 저장소와 색인 이후, 여러 회의 질의는 그 검색과 근거 확인이 동작한 이후에 엽니다.</p>
+    <ol class="steps">
+      <li><b>현재 회의에 질문합니다.</b> 질문과 관련된 확정 문단만 사용해 답하고, 인용한 원문·번역을 열 수 있게 합니다. 답이 없으면 없다고 말하며 다른 회의·웹으로 범위를 넓히지 않습니다.</li>
+      <li><b>명시적으로 저장한 세션만 보관합니다.</b> 로컬 SQLite에 문단, 메모, 회의록을 함께 저장하고 목록·재열기·제목 변경·삭제를 지원합니다. 필요한 경우 수동 분류를 추가하되 조직·연락처나 동기화 모델은 끌어오지 않습니다. 저장한 시점과 삭제 대상이 사용자에게 보여야 합니다.</li>
+      <li><b>저장된 회의를 검색합니다.</b> 제목·원문·번역·회의록의 변경 범위만 색인에 반영합니다. 색인은 원본에서 재생성 가능하게 하고, 일본어·한국어 띄어쓰기와 부분 일치 표본으로 검색 방식을 고릅니다. anarlog의 변경분 색인 관리는 참고하되 클라우드 동기화용 색인 설계는 복제하지 않습니다.</li>
+      <li><b>선택한 회의들에 질문합니다.</b> 저장·선택된 세션에 한정해 검색한 문단만 모델에 전달합니다. 답변에서 회의와 문단을 밝힙니다. AI 수정은 적용·거절 가능한 제안으로만 남기고, 생성 도중 원문이 변경되면 차이를 다시 검토하게 합니다.</li>
+    </ol>
+    <p><b>완료 기준.</b> 재실행 뒤 저장한 회의만 다시 열립니다. 편집·삭제한 문단은 이후 검색과 질의에 낡은 상태로 나타나지 않습니다. 다른 회의로 범위가 확대되지 않으며, 근거가 없으면 답을 지어내지 않습니다. 저장 실패·스키마 이전 실패가 기존 기록을 덮어쓰지 않아야 합니다.</p>
+  </section>
+
+  <section class="sec" id="phase-4">
+    <h2>단계 4 · 기존 파일·음성·화자 활용</h2>
+    <p><b>선행 조건.</b> 단계 2의 문단 처리와 단계 3의 로컬 기록 관리. 가져오기부터 시작하고 음성 기록은 별도 선택 기능으로 검토합니다.</p>
+    <ol class="steps">
+      <li><b>기존 회의를 가져옵니다.</b> SRT·WebVTT의 타임코드가 있는 문단을 먼저 가져와 번역합니다. 다음으로 지원 오디오 파일을 로컬 일괄 전사해 별도 세션을 만듭니다. <a href="#tinyasr-poc">TinyASR</a>는 고정 언어 파일 전사의 후보이며 배포 요건과 정확도를 먼저 확인합니다. 가져오기 취소·중복·잘못된 파일이 기존 세션을 바꾸지 않게 합니다.</li>
+      <li><b>재생·재전사는 오디오가 있을 때만 제공합니다.</b> 사용자가 시작 전에 보관을 선택한 회의만 녹음을 남깁니다. 오디오는 문단·회의록과 별도로 보관·삭제하고, 문단에서 그 시각으로 이동해 재생합니다. 재전사는 기존 교정본을 덮어쓰기 전에 차이를 검토하는 별도 초안으로 처리합니다.</li>
+      <li><b>채널 표시부터 화자를 구분합니다.</b> 신뢰할 수 있는 마이크·상대음 구분이 있을 때 채널을 표시하고, 실제 인물명은 사용자가 변경할 수 있게 합니다. 동일 채널 다화자 자동 분리는 오류를 검증할 사례가 생기면 평가합니다. 음성 지문 등록과 자동 실명 추정은 도입하지 않습니다.</li>
+    </ol>
+    <p><b>완료 기준.</b> 파일 가져오기와 재생에서 타임코드가 문단과 맞고, 잘못된 자막이나 중단된 가져오기가 정상 세션을 오염시키지 않습니다. 음성 파일을 삭제해도 원문·번역·회의록은 남습니다. 보관을 선택하지 않은 세션은 재실행 뒤 재생 가능한 녹음 파일을 남기지 않습니다.</p>
+  </section>
+
+  <section class="sec" id="phase-5">
+    <h2>단계 5 · 반복 수요가 확인된 연동</h2>
+    <p><b>진입 조건.</b> 단계 3 또는 단계 4로 해결하지 못한 반복 작업과 필요한 권한 범위를 확인하고, 아래 후보를 독립적으로 승인합니다. 전체 묶음을 한꺼번에 도입하지 않습니다.</p>
+    <ul>
+      <li><b>회의 진입이 반복적으로 불편할 때.</b> OS 캘린더의 읽기 전용 일정, 회의 열기와 명시적 번역 시작을 묶습니다. 알림을 취소하면 캡처하지 않습니다. 자동 참가·자동 수집과 회의 채팅 수집은 이 단계에 포함하지 않습니다.</li>
+      <li><b>여러 도구에서 같은 결과를 읽어야 할 때.</b> 먼저 시스템 공유 시트와 로컬 내보내기 단축키를 사용합니다. 파일로 해결하지 못하는 반복 조회에만 읽기 전용 로컬 CLI를 추가하고, 에이전트 수요가 확인되면 같은 조회에 로컬 MCP를 연결합니다. 명시적으로 승인한 저장 세션만 조회하며 진행 중 세션이나 쓰기 도구는 공개하지 않습니다.</li>
+      <li><b>배포 환경을 넓혀야 할 때.</b> 공유할 기록 기능은 macOS·iOS 공통 모델을 활용하되 기기별 입력·권한을 따로 확인합니다. Windows·Linux·Android·watchOS 및 웹 업무 화면은 현행 Apple 전사·번역 대체 경로와 사용자 수요가 확인되기 전에는 별도 제품 범위로 둡니다.</li>
+    </ul>
+    <p><b>완료 기준.</b> 각 연동은 꺼진 상태에서도 전사·번역·이전 기록 사용에 영향을 주지 않습니다. 일정 권한 거부, 공유 취소, 로컬 조회 승인 철회 시 기존 데이터를 손상하거나 새로 전송하지 않습니다. 옵션별 사용자 오류와 권한 범위를 안내해야 공개합니다.</p>
+  </section>
+
+  <section class="sec" id="tinyasr-poc">
+    <h2>TinyASR PoC와 LiveTrans 적용 판정</h2>
+    <p class="lead"><mark>macOS에서 로컬 전사는 확인했습니다. 단계 4의 단일 언어 파일 전사는 후보로 남기고, 제품 배포와 실시간 혼용 전사 교체는 보류합니다.</mark></p>
+    <p><b>실험 경계.</b> <a href="../scripts/tinyasr-poc.c"><code>scripts/tinyasr-poc.c</code></a>가 공식 Rust 정적 라이브러리의 C API를 독립 실행 파일로 호출합니다. 일본어·한국어 INT4 모델과 Silero VAD를 로컬에서 읽고, 같은 PCM을 스트림과 파일 모드에 넣습니다. LiveTrans 앱·릴리스에는 코드 의존성이나 모델을 추가하지 않았으며, 입력 오디오를 업로드하지 않습니다.</p>
+    <h3>실측 결과</h3>
+    <ul>
+      <li><b>Apple M5 macOS에서 검증했습니다.</b> 일본어와 한국어 합성 발화에서 각각 스트림의 중간 결과와 확정 결과를 받았고, 파일 모드에서도 시간 정보가 있는 결과를 받았습니다. 스트림은 실제 재생 속도로 공급하지 않았으므로 이 실험은 실시간 지연 측정이 아닙니다.</li>
+      <li><b>완전한 전사나 혼용 인식은 확인되지 않았습니다.</b> 일본어 샘플은 두 번째 문장을 놓쳤고 한국어 샘플은 음절 사이에 공백이 생겼습니다. 이어 붙인 한일 음성을 각 고정 언어 모델에 주었을 때 한 번의 전사로 두 언어를 모두 보존하지 못했습니다.</li>
+      <li><b>실패 경로를 확인했습니다.</b> 모델이 지원하지 않는 언어, 누락된 모델, 잘린 PCM 샘플에서 오류로 종료했습니다. Apple Speech와의 정확도·지연 비교, 장시간 메모리·전력, iOS 기기 실행, 실제 LiveTrans 번역 연결은 검증하지 않았습니다.</li>
+    </ul>
+    <h3>LiveTrans 연결 방식과 채택 조건</h3>
+    <div class="tbl-wrap" tabindex="0" role="region" aria-labelledby="tinyasr-table">
+      <table>
+        <caption id="tinyasr-table">적용 경로별 판정</caption>
+        <thead><tr><th scope="col">경로</th><th scope="col">판정과 남은 조건</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">단일 언어 파일 전사</th><td><b>기술적으로 가능.</b> 지정 언어와 16 kHz 모노 Float32 PCM을 파일 전사기에 주고, 확정 텍스트·시간을 단계 0의 문단 계약으로 변환합니다. 이후 번역은 기존 Apple Translation 경로를 유지합니다.</td></tr>
+          <tr><th scope="row">macOS 실시간 전사</th><td><b>단독 입력 후보.</b> 중간 결과는 미리보기만 갱신하고, 확정 결과만 번역으로 보냅니다. C 호출은 오디오 콜백 밖에서 직렬 처리하며 중지 시 마지막 확정 결과를 반영합니다. 발화 종료 확률을 전사 신뢰도로 사용하지 않습니다.</td></tr>
+          <tr><th scope="row">한일 혼용 전사</th><td><b>직접 대체 불가.</b> 전사 세션은 언어 하나만 받습니다. 별도 <code>tinylid</code>는 언어 판별 후보이지 세션 내 자동 전환이 아닙니다. 발화 단위 언어 라우팅 또는 병렬 모델의 구간 병합을 비교하고, 짧은 발언·겹침·문장 중 언어 전환에서 누락과 중복을 검증합니다.</td></tr>
+          <tr><th scope="row">iOS·배포</th><td><b>제품 채택 보류.</b> macOS C API 동작이 iOS 호환성이나 앱 배포 권리를 보장하지 않습니다. 공식 안내상 런타임과 모델은 GPL v3 이상입니다. 소스 제공 등 배포 의무와 서명·배포 조건을 검토하기 전에는 앱에 링크하거나 모델을 동봉하지 않습니다.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><b>다음 결정 기준.</b> 같은 한일 단독·혼용 회의 입력에 Apple Speech와 TinyASR를 비교합니다. 문자 오류율, 발화 누락·중복, 첫 자막·확정 문단 지연, 최종 번역 손실, 메모리·전력을 기록합니다. 단일 언어 파일부터 정확도와 배포 조건을 통과할 때만 도입하고, 혼용 회의 품질이나 1차 번역 지연이 나빠지면 실시간 기본 엔진은 유지합니다.</p>
+    <h3>독립 실행 재현</h3>
+    <p><b>준비.</b> 저장소 루트에서 Rust·Xcode Command Line Tools·<code>ffmpeg</code>를 사용합니다. <a href="https://github.com/dkaraush/tinyasr/tree/39021c5372df3d311c9968583c60331e03ab097b">런타임 검증 리비전</a>과 <a href="https://huggingface.co/TelegramMessenger/TinyASR/tree/7a22af6ecb5b28aab96afb92be6b528b079a4d7d/models">모델 검증 리비전</a>을 고정합니다. 다운로드·빌드는 임시 경로에만 남습니다.</p>
+    <pre class="code" data-label="Bash" tabindex="0" translate="no"><code>set -eo pipefail
+poc=$(mktemp -d)
+git clone --filter=blob:none --no-checkout \
+  https://github.com/dkaraush/tinyasr.git "$poc/upstream"
+git -C "$poc/upstream" sparse-checkout set --no-cone \
+  /Cargo.toml /src/ /include/ /LICENSE
+rev=39021c5372df3d311c9968583c60331e03ab097b
+git -C "$poc/upstream" checkout --detach "$rev"
+cargo build --offline --manifest-path "$poc/upstream/Cargo.toml" \
+  --release --features c-api
+xcrun clang -std=c11 -Wall -Wextra -Werror \
+  -I "$poc/upstream/include" scripts/tinyasr-poc.c \
+  "$poc/upstream/target/release/libtinyasr.a" -o "$poc/tinyasr-poc"
+
+models=https://huggingface.co/TelegramMessenger/TinyASR/resolve
+rev=7a22af6ecb5b28aab96afb92be6b528b079a4d7d
+for name in ja.tzf ko.tzf silero_vad.onnx; do
+  curl -fLsS "$models/$rev/models/$name.gz" | gzip -dc &gt; "$poc/$name"
+done
+
+# INPUT은 참여자 동의가 있는 로컬 파일이나 자체 합성 음성입니다.
+# 일본어는 lang=ja, 한국어는 lang=ko를 지정합니다.
+lang=ja
+ffmpeg -nostdin -v error -i "$INPUT" -ac 1 -ar 16000 -f f32le "$poc/input.pcm"
+for mode in stream file; do
+  "$poc/tinyasr-poc" "$mode" "$poc/$lang.tzf" \
+    "$poc/silero_vad.onnx" "$lang" "$poc/input.pcm"
+done</code></pre>
+    <p><b>공식 근거.</b> <a href="https://huggingface.co/TelegramMessenger/TinyASR">모델 카드·라이선스</a>와 <a href="https://github.com/dkaraush/tinyasr/blob/39021c5372df3d311c9968583c60331e03ab097b/include/tinyasr.h">C API 헤더</a>를 기준으로 판정했습니다. 공식 벤치마크 수치는 위 PoC 실측 결과와 별개입니다.</p>
+  </section>
+  <section class="sec" id="inventory">
+    <h2>anarlog 기능군별 도입 판정</h2>
+    <div class="tbl-wrap" tabindex="0" role="region" aria-labelledby="inventory-table">
+      <table>
+        <caption id="inventory-table">기능·구현 참고 범위와 결정</caption>
+        <thead><tr><th scope="col">기능군</th><th scope="col">anarlog에서 검토한 항목</th><th scope="col">LiveTrans 결정</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">수집·회의 제어</th><td>봇 없는 마이크·시스템 오디오, 상태 표시·장치 복구, 플로팅 창, 시작 단축키, 회의 감지·자동 중지</td><td>단계 1에 입력·복구·플로팅 도입. 전역 제어는 수요 확인. 자동 캡처는 제외.</td></tr>
+          <tr><th scope="row">전사·언어·모델</th><td>실시간·일괄 전사, Soniqo·Apple Speech·Whisper, 외부 음성 제공자, 언어 힌트·어휘, 별도의 요약 모델</td><td>단계 1 용어집, 단계 2 이후 작업별 모델 분리, 단계 4 로컬 일괄 전사. 외부 전사·엔진 확대는 비교 평가 후 판단.</td></tr>
+          <tr><th scope="row">메모·요약·회의록</th><td>메모·요약·전사 분리, 참석자 정보, 고정 양식·재생성, 변경 제안·검토·되돌리기</td><td>단계 2에 구조화된 회의록과 편집본 보존. 단계 3에 근거·변경 제안. CRM·참석자 주소록은 제외.</td></tr>
+          <tr><th scope="row">이력·검색·질의</th><td>로컬 DB, 폴더·태그, 단일·복수 회의 채팅과 관련 회의, 웹 검색, 활동 통계·배지</td><td>단계 2 현재 검색, 단계 3 로컬 이력 및 근거 질의. 웹 검색·배지는 제외하고 폴더·태그는 분류 수요가 있을 때만 추가.</td></tr>
+          <tr><th scope="row">자료 보관·문서 교환</th><td>녹음 재생·보관 기간·삭제·재전사, 화자 정정, 오디오·자막·타 서비스 이력 가져오기, 여러 내보내기 형식</td><td>단계 2 Markdown, 단계 4 일반 오디오·자막과 선택형 보관. PDF·전용 백업 형식·타 서비스 대량 이관은 별도 수요 확인.</td></tr>
+          <tr><th scope="row">워크플로·업무 연동</th><td>Apple·Google·Outlook 캘린더, 회의 전 브리핑, CRM·Slack·Notion·Linear·Drive, Zoom 가져오기, 단축키 받아쓰기</td><td>단계 5에서 OS 일정과 사용자 주도 전달만 선별. 개별 업무 서비스, 자동 참가·채팅 캡처와 앱 간 받아쓰기는 제외.</td></tr>
+          <tr><th scope="row">공유·팀·외부 API</th><td>공유 링크·댓글·오디오 공유, 기기 동기화, 팀·결제, 로컬 CLI·MCP, Cloud API·원격 MCP·웹훅</td><td>단계 5에서 로컬 읽기 인터페이스만 조건부 도입. 호스팅·계정·동기화·웹훅·팀 권한과 과금은 이 계획에서 제외.</td></tr>
+          <tr><th scope="row">배포·기업 운영</th><td>데스크톱·모바일·watchOS, 업데이트·진단·오프라인 준비, 기업 Zoom·Teams·Meet 수집, SSO·SCIM·MDM·관리자 정책</td><td>오프라인·장치·권한 진단 방식을 참고하되 기존 Apple 배포 경로 유지. 기업 모듈·중앙 운영·별도 플랫폼 이식은 제외.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="sec" id="sources">
+    <h2>이식 원칙과 확인 근거</h2>
+    <ul>
+      <li><b>실시간 경로를 먼저 보호합니다.</b> 캡처 콜백은 오디오 전달만 맡고, 파일 쓰기·색인·회의록 호출은 비동기 작업으로 분리합니다. 시작·중지·취소·소스 전환을 공유 테스트에서 확인하고, 캡처 권한·출력 전환은 macOS 실제 기기에서 확인합니다. 데이터 저장은 손실·삭제·복구를 확인한 뒤 활성화합니다.</li>
+      <li><b>외부 전송은 작업별로 승인받습니다.</b> 외부 전사·보정·요약·질의·공유는 하나의 권한으로 묶지 않습니다. 새 외부 작업은 공급자와 전송 범위를 표시하고 사용자가 선택해야 하며, 온디바이스 경로가 없다는 이유로 조용히 외부 서비스로 바꾸지 않습니다. 테스트는 합성 오디오·대본으로 수행합니다.</li>
+      <li><b>구현을 참고하되 모노레포를 옮기지 않습니다.</b> 기본은 동작을 참고한 Swift 구현입니다. 코드·자산을 실제 가져오는 경우 <a href="../../anarlog/LICENSING.md"><code>LICENSING.md</code></a>와 더 가까운 라이선스를 확인하고, 리비전·경로·저작권과 고지를 남깁니다. 상용 <code>enterprise/</code> 코드와 제3자 자료를 MIT로 간주하지 않습니다.</li>
+    </ul>
+    <h3>코드·문서 기준</h3>
+    <ul>
+      <li><b>LiveTrans 현재 동작.</b> <a href="../LiveTrans/Transcriber.swift"><code>Transcriber.swift</code></a>의 오디오 입력, <a href="../LiveTrans/SessionModel.swift"><code>SessionModel.swift</code></a>의 문단·종료·번역 작업, <a href="../LiveTrans/Translator.swift"><code>Translator.swift</code></a>의 번역과 보정, <a href="../project.yml"><code>project.yml</code></a>의 플랫폼 타깃을 기준으로 삼았습니다.</li>
+      <li><b>수집·플로팅.</b> anarlog의 <a href="../../anarlog/crates/audio-actual/src/speaker/macos.rs"><code>speaker/macos.rs</code></a>에서 Core Audio 탭·버퍼를, <a href="../../anarlog/crates/audio-actual/src/capture/recovery.rs"><code>capture/recovery.rs</code></a>에서 입력 복구를, <a href="../../anarlog/apps/desktop/src/meeting/floating.rs"><code>meeting/floating.rs</code></a>에서 전사 창을 참고했습니다. 해당 탭 경로는 전체 출력 수집의 참고 근거이지 회의 앱 단위 캡처를 보장하지 않습니다.</li>
+      <li><b>회의록·검색·파일.</b> <a href="../../anarlog/docs/notes.mdx"><code>notes.mdx</code></a>, <a href="../../anarlog/docs/customize-summaries.mdx"><code>customize-summaries.mdx</code></a>, <a href="../../anarlog/docs/chat.mdx"><code>chat.mdx</code></a>, <a href="../../anarlog/apps/desktop/src/workspace/proposals.rs"><code>workspace/proposals.rs</code></a>, <a href="../../anarlog/crates/db-app/src/schema_tests/search_index.rs"><code>search_index.rs</code></a>, <a href="../../anarlog/apps/desktop/src/product/local/export.rs"><code>export.rs</code></a>를 참고했습니다.</li>
+      <li><b>연동과 제품 경계.</b> <a href="../../anarlog/README.md">anarlog 저장소 안내</a>와 <a href="../../anarlog/docs/automatic-capture.mdx">자동 캡처</a>, <a href="../../anarlog/docs/import-recordings.mdx">오디오·자막 가져오기</a>, <a href="../../anarlog/docs/data-and-privacy.mdx">데이터·보관</a>, <a href="../../anarlog/docs/agents/mcp.mdx">로컬 MCP</a>, <a href="../../anarlog/docs/enterprise/overview.mdx">기업 기능</a> 문서를 기준으로 범위를 나눴습니다. 두 앱의 기능별 차이는 <a href="anarlog-live-trans-comparison.html">비교 매트릭스</a>를 참고합니다.</li>
+    </ul>
+  </section>
+</main>
+<footer class="doc-foot">
+  <p>LiveTrans 기능 이식 기획 · 로컬 코드와 제품 문서에 근거한 계획이며 구현·성능 검증 결과가 아닙니다.</p>
+</footer>
+<script>
+/*SCRIPT*/
+</script>
+</body>
+</html>
