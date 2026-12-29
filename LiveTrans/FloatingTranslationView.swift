@@ -35,10 +35,15 @@ struct FloatingTranslationView: View {
                             Button {
                                 openParagraph(block.id)
                             } label: {
-                                Label(translation, systemImage: "arrow.up.forward.app")
-                                    .multilineTextAlignment(.leading)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .contentShape(Rectangle())
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Label(translation, systemImage: "arrow.up.forward.app")
+                                        .multilineTextAlignment(.leading)
+                                    if block.isTranslationOutdated {
+                                        Text("편집 전 전사를 번역한 결과입니다.").font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .help("본창에서 이 문단 열기")

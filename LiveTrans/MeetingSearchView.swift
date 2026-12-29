@@ -79,9 +79,12 @@ struct MeetingSearchView: View {
                 preview.append(AttributedString(contextAfter + (contextAfter.endIndex == text.endIndex ? "" : "…")))
                 matches.append(Match(id: label, preview: preview))
             }
-            append(block.source, label: block.stage == .original ? "원문·번역" : "원문")
+            append(block.source, label: block.stage == .original && block.edited == nil ? "원문·번역" : "원문")
             if let corrected = block.corrected, corrected != block.source { append(corrected, label: "교정본") }
-            if block.stage != .original, let translation = block.translation { append(translation, label: "번역") }
+            if let edited = block.edited { append(edited, label: block.stage == .original ? "편집본·번역" : "편집본") }
+            if block.stage != .original, let translation = block.translation {
+                append(translation, label: block.isTranslationOutdated ? "편집 전 번역" : "번역")
+            }
             guard !matches.isEmpty else { return nil }
             id = block.id
             self.matches = matches

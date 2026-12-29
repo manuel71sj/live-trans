@@ -7,22 +7,39 @@ import Speech
 final class SessionModel {
     struct Block: Identifiable {
         enum Stage: Equatable {
-            case translating, draft, refined, original
+            case translating, draft, refined, original, retranslated
             case failed(String)
+        }
+
+        enum Retranslation: Equatable {
+            case idle, running, failed(String)
         }
 
         let id = UUID()
         let language: Locale.Language
         let range: CMTimeRange
         let source: String
-        /// 보정한 전사는 원전사와 별도로 남긴다.
+        /// 자동 보정과 사용자가 편집한 전사를 원전사와 따로 남긴다.
         var corrected: String?
+        var edited: String?
         var draft: String?
         var refined: String?
+        var retranslated: String?
+        var translatedSource: String?
         var stage: Stage = .translating
+        var retranslation: Retranslation = .idle
+
+        var effectiveSource: String { edited ?? corrected ?? source }
+
+        /// 수동으로 편집하거나 재번역한 내용은 다른 문단의 자동 후보정에 보내지 않는다.
+        var automaticTranslation: String? { stage == .original ? source : refined ?? draft }
 
         var translation: String? {
-            stage == .original ? source : refined ?? draft
+            stage == .original ? effectiveSource : retranslated ?? automaticTranslation
+        }
+
+        var isTranslationOutdated: Bool {
+            translatedSource.map { $0 != effectiveSource } ?? false
         }
     }
 
@@ -30,6 +47,7 @@ final class SessionModel {
         let id: UUID
         let targetLanguage: Locale.Language
         let blocks: [Block]
+        let notes: String
     }
 
     /// 확정된 전사 결과 하나. 두 언어의 결과를 시간·신뢰도로 견주기 위해 구간을 함께 둔다.
@@ -50,14 +68,51 @@ final class SessionModel {
 
     private(set) var sessionID: UUID?
     private(set) var blocks: [Block] = []
+    private(set) var notes = ""
+    var canEditTranscript: Bool { sessionID != nil && !isRunning && !isBusy }
     private var pendingTranslations = 0
     var isFinalizingTranslations: Bool { !isRunning && pendingTranslations > 0 }
 
     /// 호출 시점에 문단으로 묶인 전사와 번역 상태를 값으로 반환한다.
     func snapshot() -> Snapshot? {
         guard let sessionID, let targetLanguage else { return nil }
-        return Snapshot(id: sessionID, targetLanguage: targetLanguage, blocks: blocks)
+        return Snapshot(id: sessionID, targetLanguage: targetLanguage, blocks: blocks, notes: notes)
     }
+
+    func saveNotes(_ text: String, session id: UUID) {
+        guard sessionID == id else { return }
+        notes = text
+    }
+
+    func editTranscript(_ text: String, paragraph id: UUID) {
+        guard canEditTranscript, let index = blocks.firstIndex(where: { $0.id == id }),
+              blocks[index].retranslation != .running else { return }
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        blocks[index].edited = cleaned == (blocks[index].corrected ?? blocks[index].source) ? nil : cleaned
+        blocks[index].retranslation = .idle
+    }
+
+    func retranslate(paragraph id: UUID) async {
+        guard canEditTranscript, let sessionID, let targetLanguage,
+              let index = blocks.firstIndex(where: { $0.id == id }) else { return }
+        let block = blocks[index]
+        guard block.stage != .original, block.retranslation != .running,
+              block.translatedSource != block.effectiveSource else { return }
+        blocks[index].retranslation = .running
+        do {
+            let translation = try await Translator.translate(block.effectiveSource, from: block.language, to: targetLanguage)
+            guard self.sessionID == sessionID, let index = blocks.firstIndex(where: { $0.id == id }) else { return }
+            blocks[index].retranslated = translation
+            blocks[index].translatedSource = block.effectiveSource
+            blocks[index].stage = .retranslated
+            blocks[index].retranslation = .idle
+        } catch {
+            guard self.sessionID == sessionID, let index = blocks.firstIndex(where: { $0.id == id }) else { return }
+            blocks[index].retranslation = .failed(error.localizedDescription)
+        }
+    }
+
     /// 아직 묶음으로 나가지 않은 확정 원문. 한 언어의 결과만 담는다.
     var pending: [String] { segments[flushedCount...].map(\.text) }
     /// 한글이 든 보조 언어의 진행 중 텍스트가 있으면 그것을, 아니면 주 언어의 것을 보인다.
@@ -130,6 +185,7 @@ final class SessionModel {
                 pendingTranslations = 0
                 sessionID = UUID()
                 blocks = []
+                notes = ""
                 captureEnd = .zero
             }
             self.locale = locale
@@ -395,10 +451,13 @@ final class SessionModel {
                 let draft = try await Translator.translate(source, from: language, to: targetLanguage)
                 guard let index = currentIndex() else { return nil }
                 blocks[index].draft = draft
-                blocks[index].stage = .draft
+                if blocks[index].stage != .retranslated {
+                    blocks[index].translatedSource = source
+                    blocks[index].stage = .draft
+                }
                 return draft
             } catch {
-                if let index = currentIndex() {
+                if let index = currentIndex(), blocks[index].stage != .retranslated {
                     blocks[index].stage = .failed(error.localizedDescription)
                 }
                 return nil
@@ -415,14 +474,14 @@ final class SessionModel {
             let refined = try? await Translator.refine(
                 source: blocks[index].corrected ?? text,
                 draft: draft,
-                previous: context.map { ($0.corrected ?? $0.source, $0.translation ?? "") },
+                previous: context.map { ($0.corrected ?? $0.source, $0.automaticTranslation ?? "") },
                 target: targetLanguage,
                 glossary: Glossary.currentEntries(),
                 settings: RefineSettings.current()
             )
             if let index = currentIndex(), let refined, !refined.isEmpty {
                 blocks[index].refined = refined
-                blocks[index].stage = .refined
+                if blocks[index].stage != .retranslated { blocks[index].stage = .refined }
             }
         }
     }

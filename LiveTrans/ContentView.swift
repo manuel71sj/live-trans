@@ -22,6 +22,7 @@ struct ContentView: View {
     @State private var showsMeetingSearch = false
     @State private var searchDestination: UUID?
     @State private var selectedBlock: UUID?
+    @State private var meetingEditor: MeetingEditor?
     /// 폭이 stackedBelowWidth보다 좁으면 원문 위·번역 아래로 쌓는다.
     @State private var isNarrow = false
     #if os(iOS)
@@ -41,6 +42,17 @@ struct ContentView: View {
     @State private var floatingPanel: NSPanel?
     @State private var floatingOwner = NSView()
     #endif
+
+    private enum MeetingEditor: Identifiable {
+        case notes(UUID)
+        case paragraph(UUID)
+
+        var id: UUID {
+            switch self {
+            case .notes(let id), .paragraph(let id): id
+            }
+        }
+    }
 
     /// 스크롤 추적용: 내용 높이와, 그 시점에 맨 아래를 보고 있었는지
     private struct ScrollState: Equatable {
@@ -110,6 +122,13 @@ struct ContentView: View {
                 }
                 .keyboardShortcut("f")
                 Button {
+                    if let id = model.sessionID { meetingEditor = .notes(id) }
+                } label: {
+                    Label("회의 메모", systemImage: "note.text")
+                        .labelStyle(.iconOnly)
+                }
+                .disabled(model.sessionID == nil)
+                Button {
                     #if os(macOS)
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(allSourceText, forType: .string)
@@ -153,9 +172,27 @@ struct ContentView: View {
             }
             .id(model.sessionID)
         }
+        .sheet(item: $meetingEditor) { editor in
+            switch editor {
+            case .notes(let id):
+                MeetingTextEditor(title: "회의 메모", text: model.notes, onSave: { text in
+                    model.saveNotes(text, session: id)
+                })
+            case .paragraph(let id):
+                if let block = model.blocks.first(where: { $0.id == id }) {
+                    MeetingTextEditor(title: "전사 편집", text: block.effectiveSource, block: block, onSave: { text in
+                        model.editTranscript(text, paragraph: id)
+                    }, onRetranslate: { text in
+                        model.editTranscript(text, paragraph: id)
+                        Task { await model.retranslate(paragraph: id) }
+                    })
+                }
+            }
+        }
         .onChange(of: model.sessionID) {
             selectedBlock = nil
             searchDestination = nil
+            meetingEditor = nil
         }
         #if os(iOS)
         .sheet(isPresented: $showsSettings) {
@@ -339,24 +376,56 @@ struct ContentView: View {
                 ForEach(model.blocks) { block in
                     columns(
                         source: VStack(alignment: .leading, spacing: 8) {
-                            Text(block.source)
-                                .foregroundStyle(Palette.foreground)
+                            HStack(alignment: .top) {
+                                Text(block.source)
+                                    .foregroundStyle(Palette.foreground)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                if model.canEditTranscript {
+                                    Button {
+                                        meetingEditor = .paragraph(block.id)
+                                    } label: {
+                                        Label("전사 편집", systemImage: "pencil")
+                                            .labelStyle(.iconOnly)
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .disabled(block.retranslation == .running)
+                                }
+                            }
                             // 보정된 전사는 원문과 다를 때만 원문 아래에 보인다.
                             if let corrected = block.corrected, corrected != block.source {
                                 Text(corrected)
                                     .foregroundStyle(Palette.refined)
                             }
+                            if let edited = block.edited {
+                                Text("편집본").font(Typography.caption).foregroundStyle(Palette.mutedForeground)
+                                Text(edited).foregroundStyle(Palette.foreground)
+                            }
                         }
                         .font(sourceFont)
                         .lineSpacing(5),
-                        target: Text(translationText(for: block))
-                            .font(translationFont)
-                            .lineSpacing(4)
-                            .foregroundStyle(color(of: block.stage))
-                            // 색을 못 구분해도 알 수 있게 1차 번역에만 점선 밑줄을 긋는다.
-                            .underline(block.stage == .draft, pattern: .dot, color: Palette.draft)
-                            // 보정본이 오면 호박색이 블루로 바뀌는 것을 보여 준다.
-                            .animation(.easeOut(duration: 0.6), value: block.stage)
+                        target: VStack(alignment: .leading, spacing: 6) {
+                            Text(translationText(for: block))
+                                .font(translationFont)
+                                .lineSpacing(4)
+                                .foregroundStyle(color(of: block.stage))
+                                // 색을 못 구분해도 알 수 있게 1차 번역에만 점선 밑줄을 긋는다.
+                                .underline(block.stage == .draft, pattern: .dot, color: Palette.draft)
+                                .animation(.easeOut(duration: 0.6), value: block.stage)
+                            if block.isTranslationOutdated {
+                                Text("편집 전 전사를 번역한 결과입니다.")
+                                    .font(Typography.caption)
+                                    .foregroundStyle(Palette.draft)
+                            }
+                            switch block.retranslation {
+                            case .running:
+                                Text("이 문단 다시 번역 중…").font(Typography.caption)
+                            case .failed(let message):
+                                Text("재번역 실패: \(message)").font(Typography.caption).foregroundStyle(Palette.draft)
+                            case .idle:
+                                EmptyView()
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     )
                     .background(Palette.primary.opacity(selectedBlock == block.id ? 0.10 : 0))
                     .id(block.id)
@@ -624,7 +693,7 @@ struct ContentView: View {
         case .translating: Palette.translating
         case .draft, .failed: Palette.draft
         case .refined: Palette.refined
-        case .original: Palette.foreground
+        case .original, .retranslated: Palette.foreground
         }
     }
 
