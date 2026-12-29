@@ -494,6 +494,8 @@ struct ArchivedMeetingView: View {
     @State private var archive = Archive.loading
     @State private var amendment: MeetingHistoryAmendment.Source?
     @State private var amended = false
+    @State private var recording: MeetingRecordingEntry?
+    @State private var recordingTime: Double?
 
     private enum Archive { case loading, loaded(SavedMeeting), failed(String) }
 
@@ -509,6 +511,10 @@ struct ArchivedMeetingView: View {
         if case .loaded(let meeting) = archive { meeting.entry.title } else { entry.title }
     }
 
+    private var recordedSessionID: UUID? {
+        if case .loaded(let meeting) = archive { meeting.snapshot.sessionID } else { nil }
+    }
+
     var body: some View {
         Group {
             switch archive {
@@ -516,7 +522,8 @@ struct ArchivedMeetingView: View {
                 ProgressView("회의 기록을 불러오는 중…")
             case .loaded(let meeting):
                 let targetParagraph = amended ? nil : paragraphDestination
-                ArchivedMeetingContent(meeting: meeting, paragraphDestination: targetParagraph) { target, text in
+                ArchivedMeetingContent(meeting: meeting, paragraphDestination: targetParagraph, recording: recording,
+                                       playRecording: { recordingTime = $0 }) { target, text in
                     amendment = MeetingHistoryAmendment.Source(entry: meeting.entry, target: target, text: text)
                 }
             case .failed(let message):
@@ -542,7 +549,21 @@ struct ArchivedMeetingView: View {
                 }
             }
         }
+        .sheet(isPresented: Binding(get: { recordingTime != nil }, set: { if !$0 { recordingTime = nil } }),
+               onDismiss: { Task { await loadRecording() } }) {
+            if let recording, let recordingTime {
+                MeetingRecordingPlayerView(recordingID: recording.id, startAt: recordingTime)
+            }
+        }
         .task { await load() }
+        .task(id: recordedSessionID) { await loadRecording() }
+    }
+
+    private func loadRecording() async {
+        guard let id = recordedSessionID else { recording = nil; return }
+        let match = try? await MeetingRecordingStore.local.entry(id: id)
+        guard !Task.isCancelled, recordedSessionID == id else { return }
+        recording = match
     }
 
     private func load() async {
@@ -564,6 +585,8 @@ struct ArchivedMeetingView: View {
 private struct ArchivedMeetingContent: View {
     let meeting: SavedMeeting
     let paragraphDestination: ArchivedMeetingView.ParagraphDestination?
+    let recording: MeetingRecordingEntry?
+    let playRecording: (Double) -> Void
     let requestAmendment: (MeetingHistoryAmendment.Target, String) -> Void
 
     var body: some View {
@@ -580,6 +603,10 @@ private struct ArchivedMeetingContent: View {
                     Text("현재 회의와 별개인 보관 사본입니다. 수정안은 직접 적용한 경우에만 반영됩니다.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
+                    if let recording, !MeetingRecordingPlayback.shared.isUnavailable(recording.id) {
+                        Button("보관된 녹음 재생", systemImage: "play.circle") { playRecording(0) }
+                            .buttonStyle(.borderless)
+                    }
                 }
                 Section("전사") {
                     if snapshot.paragraphs.isEmpty {
@@ -628,6 +655,11 @@ private struct ArchivedMeetingContent: View {
             }
             if paragraph.isTranslationOutdated {
                 Text("전사 변경 전 번역").font(.caption).foregroundStyle(.secondary)
+            }
+            if let recording, !MeetingRecordingPlayback.shared.isUnavailable(recording.id),
+               let start = paragraph.startSeconds, start >= 0, start < recording.duration {
+                Button("이 문단 시점 재생", systemImage: "play.circle") { playRecording(start) }
+                    .buttonStyle(.borderless)
             }
             Button("전사 수정 제안") {
                 requestAmendment(.paragraph(paragraph.id), paragraph.edited ?? paragraph.corrected ?? paragraph.source)

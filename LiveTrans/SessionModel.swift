@@ -77,6 +77,12 @@ final class SessionModel {
     private(set) var notes = ""
     private(set) var meetingDrafts: [MeetingDraft.Kind: MeetingDraft] = [:]
     private(set) var meetingProposals: [MeetingDraft.Kind: MeetingDraft] = [:]
+    private(set) var recording: MeetingRecordingEntry?
+    private(set) var recordingFailure: String?
+    private(set) var recordingAwaitingSave = false
+    private var pendingRecording: MeetingRecordingStore.Pending?
+    private var recordingMonitor: Task<Void, Never>?
+    var isRecordingMeeting: Bool { pendingRecording != nil && isRunning && recordingFailure == nil }
     var canEditTranscript: Bool { sessionID != nil && !isRunning && !isBusy }
     private var pendingTranslations = 0
     var isFinalizingTranslations: Bool { !isRunning && pendingTranslations > 0 }
@@ -191,7 +197,7 @@ final class SessionModel {
     }
 
     /// 마이크 장치가 nil이면 시스템 기본 입력을 쓴다. 보조 언어가 있으면 같은 입력으로 함께 받아 적는다.
-    func start(locale: Locale, secondary: Locale?, target: Locale.Language, source: Transcriber.Source) async {
+    func start(locale: Locale, secondary: Locale?, target: Locale.Language, source: Transcriber.Source, record: Bool) async {
         guard !isBusy, !isRunning else { return }
         isBusy = true
         defer { isBusy = false }
@@ -204,28 +210,39 @@ final class SessionModel {
             #endif
             return
         }
-        await openInput(locale: locale, secondary: secondary, target: target, source: source, newSession: true)
+        await openInput(locale: locale, secondary: secondary, target: target, source: source, newSession: true, record: record)
     }
 
     private func openInput(
-        locale: Locale, secondary: Locale?, target: Locale.Language, source: Transcriber.Source, newSession: Bool
+        locale: Locale, secondary: Locale?, target: Locale.Language, source: Transcriber.Source,
+        newSession: Bool, record: Bool = false
     ) async {
         status = "음성 모델 준비 중…"
+        let nextSession = newSession ? UUID() : nil
+        let resumeAt = newSession ? .zero : (transcriber.recordingDuration ?? captureEnd)
+        var stagedRecording: MeetingRecordingStore.Pending?
         do {
             try Task.checkCancellation()
-            let results = try await transcriber.start(locale: locale, secondary: secondary, source: source)
-            if Task.isCancelled {
-                try await transcriber.stop()
-                status = ""
-                return
+            if record, let nextSession {
+                stagedRecording = try await MeetingRecordingStore.local.makePending(id: nextSession)
             }
-            if newSession {
+            let results = try await transcriber.start(locale: locale, secondary: secondary, source: source,
+                                                      recordingURL: stagedRecording?.audioURL)
+            if Task.isCancelled {
+                try? await transcriber.stop()
+                throw CancellationError()
+            }
+            if let nextSession {
                 translationTask?.cancel()
                 refineTask?.cancel()
                 translationTask = nil
                 refineTask = nil
                 pendingTranslations = 0
-                sessionID = UUID()
+                sessionID = nextSession
+                recording = nil
+                recordingFailure = nil
+                recordingAwaitingSave = false
+                pendingRecording = stagedRecording
                 blocks = []
                 notes = ""
                 meetingDrafts = [:]
@@ -236,13 +253,14 @@ final class SessionModel {
             secondaryLocale = secondary
             sourceLanguage = locale.language
             targetLanguage = target
-            captureOffset = captureEnd
+            captureOffset = resumeAt
             segments = []
             flushedCount = 0
             primaryVolatile = ""
             secondaryVolatile = ""
             status = ""
             isRunning = true
+            if stagedRecording != nil { monitorRecording() }
             #if os(macOS)
             if case .app(let app) = source {
                 runningApp = app
@@ -263,10 +281,13 @@ final class SessionModel {
                     }
                 }
             }
-        } catch is CancellationError {
-            status = ""
         } catch {
-            status = error.localizedDescription
+            if let stagedRecording {
+                _ = try? transcriber.finishRecording()
+                await MeetingRecordingStore.local.discard(stagedRecording)
+            }
+            status = error is CancellationError ? "" : error.localizedDescription
+            if !newSession { await saveRecording() }
         }
     }
 
@@ -337,6 +358,61 @@ final class SessionModel {
         // 결과 확정에서 오류가 나면 중지 안내보다 먼저 보여 준다.
         if let appAudioNotice { status = appAudioNotice }
         await finishCapture()
+        await saveRecording()
+    }
+
+    func refreshRecording() async {
+        guard let id = sessionID else { return }
+        let store = MeetingRecordingStore.local
+        let match = try? await store.entry(id: id)
+        let stillWaiting = if match == nil, recordingAwaitingSave { await store.isWaiting(id: id) } else { false }
+        guard sessionID == id else { return }
+        recording = match
+        recordingAwaitingSave = stillWaiting
+    }
+
+    private func monitorRecording() {
+        recordingMonitor = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(250)) }
+                catch { return }
+                guard let self else { return }
+                if let failure = transcriber.recordingFailure {
+                    recordingFailure = "녹음이 중단되었습니다. 전사는 계속됩니다. \(failure)"
+                    return
+                }
+            }
+        }
+    }
+
+    private func saveRecording() async {
+        guard let pendingRecording else { return }
+        recordingMonitor?.cancel()
+        recordingMonitor = nil
+        self.pendingRecording = nil
+        defer { recordingFailure = nil }
+        let duration: CMTime
+        do {
+            guard let written = try transcriber.finishRecording(), written > .zero else {
+                await MeetingRecordingStore.local.discard(pendingRecording)
+                addRecordingNotice("보관할 녹음이 없습니다.")
+                return
+            }
+            duration = written
+        } catch {
+            await MeetingRecordingStore.local.discard(pendingRecording)
+            addRecordingNotice("녹음을 보관하지 못했습니다. \(error.localizedDescription)")
+            return
+        }
+        do {
+            recording = try await MeetingRecordingStore.local.publish(pendingRecording, duration: duration.seconds)
+        } catch {
+            recordingAwaitingSave = true
+        }
+    }
+
+    private func addRecordingNotice(_ message: String) {
+        status = status.isEmpty ? message : "\(status) \(message)"
     }
 
     private func finishCapture() async {

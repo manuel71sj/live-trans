@@ -24,11 +24,11 @@
 		<true/>
 	</dict>
 	<key>NSAudioCaptureUsageDescription</key>
-	<string>사용자가 선택한 실행 중인 앱의 재생 오디오만 실시간으로 전사하고 번역합니다.</string>
+	<string>선택한 앱의 재생 오디오만 전사·번역하며, 녹음을 선택한 회의만 이 기기에 보관합니다.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>같은 네트워크의 LLM 서버를 선택하면 보정 또는 사용자가 요청한 회의 작업을 실행하기 위해 로컬 네트워크를 사용합니다.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>말한 내용을 전사하고 번역하기 위해 마이크를 사용합니다.</string>
+	<string>말한 내용을 전사·번역합니다. 녹음을 선택한 회의만 이 기기에 보관합니다.</string>
 	<key>SUEnableAutomaticChecks</key>
 	<true/>
 	<key>SUEnableInstallerLauncherService</key>

@@ -21,6 +21,8 @@ struct ContentView: View {
     @State private var scrollPosition = ScrollPosition(idType: UUID.self, edge: .bottom)
     @State private var showsMeetingSearch = false
     @State private var fileImport: MeetingFileImports.Kind?
+    @State private var recordNextMeeting = false
+    @State private var showsRecordings = false
     @State private var paragraphDestination: UUID?
     @State private var selectedBlock: UUID?
     @State private var meetingEditor: MeetingEditor?
@@ -49,10 +51,11 @@ struct ContentView: View {
         case paragraph(UUID)
         case drafts(UUID)
         case export(UUID)
+        case recording(UUID, Double)
 
         var id: UUID {
             switch self {
-            case .notes(let id), .paragraph(let id), .drafts(let id), .export(let id): id
+            case .notes(let id), .paragraph(let id), .drafts(let id), .export(let id), .recording(let id, _): id
             }
         }
     }
@@ -132,6 +135,14 @@ struct ContentView: View {
                         .labelStyle(.iconOnly)
                 }
                 .disabled(sourceLocale == nil || targetLanguage == nil)
+                Menu {
+                    Toggle("이번 회의 녹음 보관", isOn: $recordNextMeeting)
+                        .disabled(model.isRunning || model.isBusy)
+                    Button("녹음 이력", systemImage: "waveform") { showsRecordings = true }
+                } label: {
+                    Label("녹음", systemImage: "record.circle")
+                        .labelStyle(.iconOnly)
+                }
                 Button {
                     if let id = model.sessionID { meetingEditor = .notes(id) }
                 } label: {
@@ -202,8 +213,14 @@ struct ContentView: View {
                 MeetingImportView(kind: kind, source: sourceLocale, target: targetLanguage)
             }
         }
+        .sheet(isPresented: $showsRecordings, onDismiss: refreshRecording) {
+            MeetingRecordingListView()
+        }
         .sheet(item: $meetingEditor, onDismiss: revealParagraphDestination) { editor in
             switch editor {
+            case .recording(let id, let start):
+                MeetingRecordingPlayerView(recordingID: id, startAt: start)
+                    .onDisappear(perform: refreshRecording)
             case .export:
                 MeetingMarkdownExportView(model: model)
             case .drafts:
@@ -230,6 +247,7 @@ struct ContentView: View {
             selectedBlock = nil
             paragraphDestination = nil
             meetingEditor = nil
+            recordNextMeeting = false
         }
         #if os(iOS)
         .sheet(isPresented: $showsSettings) {
@@ -315,15 +333,18 @@ struct ContentView: View {
         } else if let sourceLocale, let targetLanguage {
             #if os(macOS)
             if let selectedApp {
-                await model.start(locale: sourceLocale, secondary: secondaryLocale, target: targetLanguage, source: .app(selectedApp))
+                await model.start(locale: sourceLocale, secondary: secondaryLocale, target: targetLanguage,
+                                  source: .app(selectedApp), record: recordNextMeeting)
             } else {
                 // 저장된 장치가 지금 연결돼 있지 않으면 시스템 기본 입력 장치로 듣는다.
                 let device = selectedInput
-                await model.start(locale: sourceLocale, secondary: secondaryLocale, target: targetLanguage, source: .microphone(device?.id))
+                await model.start(locale: sourceLocale, secondary: secondaryLocale, target: targetLanguage,
+                                  source: .microphone(device?.id), record: recordNextMeeting)
                 if model.isRunning { runningInput = device ?? AudioInputDevices.systemDefault() }
             }
             #else
-            await model.start(locale: sourceLocale, secondary: secondaryLocale, target: targetLanguage, source: .microphone(nil))
+            await model.start(locale: sourceLocale, secondary: secondaryLocale, target: targetLanguage,
+                              source: .microphone(nil), record: recordNextMeeting)
             #endif
         }
     }
@@ -417,6 +438,17 @@ struct ContentView: View {
                                 Text(block.source)
                                     .foregroundStyle(Palette.foreground)
                                     .frame(maxWidth: .infinity, alignment: .leading)
+                                if let recording = model.recording, !MeetingRecordingPlayback.shared.isUnavailable(recording.id),
+                                   block.range.start.seconds >= 0, block.range.start.seconds < recording.duration {
+                                    Button {
+                                        meetingEditor = .recording(recording.id, block.range.start.seconds)
+                                    } label: {
+                                        Label("이 문단 시점 재생", systemImage: "play.circle")
+                                            .labelStyle(.iconOnly)
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .disabled(model.isBusy || model.isRunning)
+                                }
                                 if model.canEditTranscript {
                                     Button {
                                         meetingEditor = .paragraph(block.id)
@@ -488,6 +520,10 @@ struct ContentView: View {
                 scrollPosition.scrollTo(edge: .bottom)
             }
         }
+    }
+
+    private func refreshRecording() {
+        Task { await model.refreshRecording() }
     }
 
     private func revealParagraphDestination() {
@@ -665,6 +701,17 @@ struct ContentView: View {
             .controlSize(.small)
         } else if pairStatus == .unsupported {
             Text("지원하지 않는 언어쌍입니다.")
+        }
+        if let recordingFailure = model.recordingFailure {
+            Text(recordingFailure).foregroundStyle(Palette.onAir)
+        } else if model.recordingAwaitingSave {
+            Text("녹음 보관을 완료하지 못했습니다. 녹음 이력에서 다시 시도할 수 있습니다.")
+                .foregroundStyle(Palette.onAir)
+        } else if model.isRecordingMeeting {
+            Label("이번 회의 녹음 중", systemImage: "record.circle")
+                .foregroundStyle(Palette.onAir)
+        } else if recordNextMeeting && !model.isRunning {
+            Text("다음 시작 시 이번 회의 녹음")
         }
         if !model.status.isEmpty {
             Text(model.status)
