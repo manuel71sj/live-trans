@@ -4,6 +4,8 @@ struct MeetingSearchView: View {
     @Environment(\.dismiss) private var dismiss
     @FocusState private var searchFocused: Bool
     @State private var query = ""
+    @State private var showsQuestion = false
+    @State private var questionDestination: UUID?
     let model: SessionModel
     let openParagraph: (UUID) -> Void
 
@@ -49,9 +51,23 @@ struct MeetingSearchView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("닫기") { dismiss() }
                 }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("회의에 질문") { showsQuestion = true }
+                        .disabled(model.sessionID == nil)
+                }
             }
         }
         .onAppear { searchFocused = true }
+        .sheet(isPresented: $showsQuestion, onDismiss: {
+            guard let destination = questionDestination else { return }
+            questionDestination = nil
+            openParagraph(destination)
+        }) {
+            MeetingQuestionView(model: model) { id in
+                questionDestination = id
+                showsQuestion = false
+            }
+        }
         #if os(macOS)
         .frame(width: 480, height: 400)
         #endif

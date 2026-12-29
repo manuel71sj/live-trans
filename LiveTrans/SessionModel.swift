@@ -5,7 +5,7 @@ import Speech
 @Observable
 @MainActor
 final class SessionModel {
-    struct Block: Identifiable {
+    struct Block: Identifiable, Equatable {
         enum Stage: Equatable {
             case translating, draft, refined, original, retranslated
             case failed(String)
