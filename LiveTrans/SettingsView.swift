@@ -183,6 +183,8 @@ struct SettingsView: View {
     @AppStorage(SettingsKey.inputDeviceUID) private var inputDeviceUID = ""
     #endif
     @AppStorage(SettingsKey.correctEnabled) private var correctEnabled = false
+    @AppStorage(Glossary.storageKey) private var glossaryData = Data()
+    @State private var showsGlossary = false
     @State private var fontFamilies: [String] = []
     #if os(macOS)
     @State private var inputDevices: [AudioInputDevice] = []
@@ -229,8 +231,16 @@ struct SettingsView: View {
             Section("후보정") {
                 LLMSettingsFields(keys: .refine)
             }
+            Section("용어집") {
+                Button("용어집 편집…") { showsGlossary = true }
+            }
         }
         .formStyle(.grouped)
+        .sheet(isPresented: $showsGlossary) {
+            GlossaryEditor(entries: Glossary.entries(from: glossaryData)) { data in
+                glossaryData = data
+            }
+        }
         #if os(macOS)
         .frame(width: 460)
         // 설정 창 높이를 내용에 맞춘다. 지정하지 않으면 Form이 늘어나 아래가 빈다.
@@ -244,6 +254,53 @@ struct SettingsView: View {
             fontFamilies = UIFont.familyNames.sorted()
             #endif
         }
+    }
+}
+
+private struct GlossaryEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @State var entries: [GlossaryEntry]
+    let save: (Data) -> Void
+
+    var body: some View {
+        let cleaned = entries.map(\.trimmed)
+        NavigationStack {
+            Form {
+                Section {
+                    Text("현재 문단과 일치한 용어만 기존 보정에 사용합니다. 외부 제공자가 설정되어 있으면 관련 표기가 그 서버로 전송될 수 있습니다.")
+                        .foregroundStyle(.secondary)
+                    Button("용어 추가", systemImage: "plus") { entries.append(GlossaryEntry()) }
+                }
+                ForEach($entries) { $entry in
+                    Section {
+                        TextField("인식되는 원문 표기", text: $entry.source)
+                        TextField("전사 교정 표기 (선택)", text: $entry.correction)
+                        TextField("선호 번역 (선택)", text: $entry.translation)
+                        Button("이 용어 삭제", systemImage: "trash", role: .destructive) {
+                            entries.removeAll { $0.id == entry.id }
+                        }
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle("용어집")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("취소") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("저장") {
+                        guard let data = try? JSONEncoder().encode(cleaned) else { return }
+                        save(data)
+                        dismiss()
+                    }
+                    .disabled(!cleaned.allSatisfy(\.isValid))
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(width: 460, height: 430)
+        #endif
     }
 }
 

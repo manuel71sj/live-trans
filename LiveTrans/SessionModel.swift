@@ -382,6 +382,7 @@ final class SessionModel {
                     source: text,
                     previous: context.map { $0.corrected ?? $0.source },
                     language: language,
+                    glossary: Glossary.currentEntries(),
                     settings: RefineSettings.current(.correct)
                 )
                 guard let index = currentIndex() else { return nil }
@@ -416,6 +417,7 @@ final class SessionModel {
                 draft: draft,
                 previous: context.map { ($0.corrected ?? $0.source, $0.translation ?? "") },
                 target: targetLanguage,
+                glossary: Glossary.currentEntries(),
                 settings: RefineSettings.current()
             )
             if let index = currentIndex(), let refined, !refined.isEmpty {
