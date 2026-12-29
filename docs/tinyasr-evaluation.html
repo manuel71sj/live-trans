@@ -1,0 +1,759 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TinyASR와 Apple Speech 비교 · LiveTrans</title>
+<style>/* 공통 베이스. sheet.css 앞에 붙는다. 언어 전환·글꼴 스택·행간·인쇄 기본만 맡는다. */
+*,*::before,*::after{box-sizing:border-box}
+
+/* 언어 전환: <html lang> 이 기준. 선택되지 않은 언어는 숨긴다. */
+html[lang="ja"] [data-lang="ko"],
+html[lang="ko"] [data-lang="ja"]{display:none!important}
+
+/* 시스템 산세리프 한 가족만 쓴다(웹폰트 금지: 파일 하나로 어디서나 열려야 한다).
+   라틴 글자·숫자는 OS UI 글꼴(SF·Segoe)이 먼저 잡고, 가나·한글은 언어별 고딕으로 떨어진다. */
+html{
+  --latin:-apple-system,BlinkMacSystemFont,"Segoe UI Variable Text","Segoe UI";
+  --mono:ui-monospace,"SF Mono","Cascadia Mono",Menlo,Consolas,monospace;
+  --ease-out:cubic-bezier(0.23,1,0.32,1); /* 진입·종료·눌림 공통. 내장 ease-out 보다 초반이 강해 즉각 반응하는 느낌 */
+  -webkit-text-size-adjust:100%;
+}
+html[lang="ja"]{
+  --sans:var(--latin),"Hiragino Sans","Hiragino Kaku Gothic ProN","Yu Gothic UI","Yu Gothic",Meiryo,"Noto Sans JP",system-ui,sans-serif;
+  --lh:1.75;
+  line-break:strict;
+}
+html[lang="ko"]{
+  --sans:var(--latin),"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",system-ui,sans-serif;
+  --lh:1.7;
+  word-break:keep-all;
+}
+/* 한국어 화면에 그대로 싣는 일본어 원문(lang="ja" 를 직접 단 요소): keep-all 이면 구두점에서만 줄이 끊긴다 */
+html[lang="ko"] [lang="ja"]{word-break:normal;line-break:strict}
+
+body{margin:0;font-family:var(--sans);line-height:var(--lh);overflow-wrap:anywhere;letter-spacing:0}
+/* 줄 끝에 한 글자("ん。")만 남는 것을 막는다. */
+p,li,dd{text-wrap:pretty}
+h1,h2,h3{text-wrap:balance}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+:focus-visible{outline:2px solid var(--focus,currentColor);outline-offset:2px}
+
+/* 움직임을 줄이도록 요청한 환경에서는 전환·애니메이션을 사실상 없앤다. */
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important}
+}
+
+/* 인쇄: 조작 요소를 숨기고 흰 종이 기준으로 바꾼다. 현재 선택된 언어만 나온다. */
+@media print{
+  .toolbar,.toc,.btn,select,dialog{display:none!important}
+  body{background:#fff!important;color:#000!important}
+  tr,figure,.note,details,pre{break-inside:avoid}
+}
+
+/* ==========================================================================
+   sheet 테마 「Spec Sheet」. base.css 뒤에 붙는다.
+   넓은 화면(≥75rem): 왼쪽 목차 레일 + 시트(본문 열 · 난외 열).
+   표는 내용만큼만 넓어지고, 열이 많으면 화면 오른쪽 끝까지 나간다.
+   색은 :root 토큰, 다크 모드는 토큰만 재정의한다.
+   ========================================================================== */
+
+/* ---- 토큰 (라이트) ---- */
+:root {
+  color-scheme: light dark;
+  --paper: #EFF2F1;        /* 서늘한 회녹색 제도 용지 */
+  --grid: rgba(20, 40, 40, .05);  /* 용지 격자선 */
+  --plate: #FBFCFC;        /* 표·도표 판·버튼 면. 순백은 쓰지 않는다 */
+  --ink: #11171A;          /* 제목·굵은 머리말·mark */
+  --ink-soft: #343D42;     /* 본문. 굵은 글씨와 한 단계 차이를 둬 강조가 떠오르게 */
+  --muted: #5B666B;
+  --rule: #CDD5D6;
+  --rule-strong: #87959A;  /* 축·컨트롤 테두리 */
+  /* 다섯 색 순환: 장마다 하나씩 돌아가며 목차 번호·장 머리 선·소제목 표지·글머리표·표 머리·도표 표지에 쓴다.
+     도식 상자 분류색(fr a~e)과 도표 계열색(s1~s5)도 같은 다섯 색이다 */
+  --c1: #0B7A72;           /* 청록 */
+  --c2: #2F5BD3;           /* 코발트 */
+  --c3: #6D4BC4;           /* 보라 */
+  --c4: #B26A00;           /* 호박 */
+  --c5: #C2416B;           /* 장미 */
+  --c6: #64748B;           /* 슬레이트(외부·사람) */
+  --accent: var(--c1);     /* 문서 전체 포인트(표제란 상태·핵심 수치 첫 값·포커스) */
+  --accent2: var(--c2);    /* 링크·참고 상자 */
+  --on-accent: #F7FAFA;
+  --hl: #FFD84D;           /* mark 형광펜: 굵은 글씨와 함께 써서 멀리서도 보이게 */
+  --zebra: rgba(20, 40, 40, .035);
+  --caution-bg: #FBEED2; --caution-fg: #7D4E00;
+  --danger-bg: #FBE3E1;  --danger-fg: #B42318;
+  --bar-old: #9DA9AE;    --bar-new: var(--accent);
+  --code-bg: #1B2629; --code-fg: #E4ECEC; --code-sub: #93A5A9; --code-line: #2E3C40;
+  --code-key: #7FD3C8; --code-str: #F2C66D; --code-num: #F59E80;
+  --scrim: #0C1213;
+  --focus: var(--accent2);
+
+  /* 글자 크기 6단계: 13 · 13.5(표) · 15(본문) · 17 · 21 · 30 */
+  --fs-sm: .8125rem;
+  --fs-tbl: .84375rem;
+  --fs: .9375rem;
+  --fs-lead: 1.0625rem;
+  --fs-h2: 1.3125rem;
+  --fs-h1: 1.875rem;
+
+  --measure: 38rem;        /* 일본어 한 줄 약 40자 */
+  --gutter: 15rem;         /* 난외 열 */
+  --col-gap: 2.5rem;
+  --sheet: calc(var(--measure) + var(--col-gap) + var(--gutter));
+  --rail: 13.5rem;         /* 목차 레일 */
+  --rail-gap: 3.5rem;      /* 레일과 시트 사이. 장 번호가 여기에 걸린다 */
+  --pad: clamp(1rem, 3vw, 2.5rem);
+  --bar-h: 2.75rem;
+  --cell-x: .75rem;
+  --r-plate: 6px;          /* 반지름 위계: 판 6 > 컨트롤·상자 4 > 표제란 0 */
+  --r-ctl: 4px;
+}
+html[lang="ko"] { --measure: 41rem; }   /* 한국어 한 줄 약 44자 */
+
+/* ---- 토큰 (다크) ---- */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #101413;
+    --grid: rgba(231, 236, 234, .035);
+    --plate: #161C1C;
+    --ink: #EEF3F2;
+    --ink-soft: #C3CCC9;
+    --muted: #8F9A97;
+    --rule: #2A3434;
+    --rule-strong: #5A6B6F;
+    --c1: #4FD1C1; --c2: #8AA8F7; --c3: #B69CFF; --c4: #F0B44C; --c5: #F28AA8; --c6: #A5B4C7;
+    --on-accent: #0D1818;
+    --hl: #7A6210;
+    --zebra: rgba(231, 236, 234, .03);
+    --caution-bg: #2E2614; --caution-fg: #E9B85C;
+    --danger-bg: #351B1B;  --danger-fg: #FF9C95;
+    --bar-old: #5F6D71;
+    --code-bg: #0B1112; --code-line: #243033;
+    --scrim: #050808;
+  }
+}
+
+/* ---- 기본 ---- */
+html { scroll-padding-top: calc(var(--bar-h) + 1rem); }
+body {
+  padding-top: var(--bar-h);
+  background-color: var(--paper);
+  background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px; /* 제도 용지 격자. 판(표·도표·코드)이 그 위에 놓인다 */
+  color: var(--ink-soft);
+  font-size: var(--fs);
+}
+body:has(dialog[open]) { overflow: hidden; }
+h1, h2, h3, b, strong, th, summary { color: var(--ink); }
+a { color: var(--accent2); text-decoration-color: color-mix(in srgb, var(--accent2) 45%, transparent); text-underline-offset: .2em; }
+
+/* 장 색: 다섯 색을 장 순서대로 돌린다. 목차 같은 줄도 같은 색이라 목차가 색 범례가 된다 */
+main > .sec:nth-child(5n+1), .toc li:nth-child(5n+1) { --sec: var(--c1); }
+main > .sec:nth-child(5n+2), .toc li:nth-child(5n+2) { --sec: var(--c2); }
+main > .sec:nth-child(5n+3), .toc li:nth-child(5n+3) { --sec: var(--c3); }
+main > .sec:nth-child(5n+4), .toc li:nth-child(5n+4) { --sec: var(--c4); }
+main > .sec:nth-child(5n+5), .toc li:nth-child(5n+5) { --sec: var(--c5); }
+.sec { --sec-tint: color-mix(in srgb, var(--sec) 14%, var(--plate)); }
+
+/* ---- 도구줄: 화면 위에 고정 ---- */
+.toolbar {
+  position: fixed; inset: 0 0 auto; z-index: 10;
+  display: flex; align-items: center; gap: .5rem;
+  height: var(--bar-h); padding: 0 var(--pad);
+  background: var(--paper);
+  border-bottom: 1px solid var(--rule);
+}
+.toolbar-id { margin-right: auto; font-size: var(--fs-sm); font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; }
+.toolbar label { font-size: var(--fs-sm); color: var(--muted); }
+.toolbar select {
+  min-height: 2rem; padding: 0 .5rem;
+  font: inherit; font-size: var(--fs-sm);
+  color: var(--ink); background: var(--plate);
+  border: 1px solid var(--rule-strong); border-radius: var(--r-ctl);
+  cursor: pointer;
+}
+
+/* ---- 버튼 ---- */
+/* 모션: 호버는 면 색만 150ms ease(마우스 환경에서만), 눌림은 scale(.97) 120ms ease-out */
+.btn {
+  min-height: 2rem; min-width: 2.75rem; padding: 0 .75rem;
+  font: inherit; font-size: var(--fs-sm); font-weight: 600; line-height: 1;
+  color: var(--ink); background: var(--plate);
+  border: 1px solid var(--rule-strong); border-radius: var(--r-ctl);
+  cursor: pointer;
+  transition: background-color .15s ease, border-color .15s ease, transform .12s var(--ease-out);
+}
+@media (hover: hover) and (pointer: fine) {
+  .btn:hover { background: color-mix(in srgb, var(--accent) 12%, var(--plate)); border-color: var(--accent); }
+}
+.btn:active { transform: scale(.97); }
+
+/* ---- 문서 머리 ---- */
+.doc-head { padding: 2rem var(--pad) 0; }
+.doc-head h1 { margin: 0; max-width: var(--sheet); font-size: var(--fs-h1); line-height: 1.3; font-weight: 700; }
+.subtitle { margin: .5rem 0 0; max-width: var(--sheet); font-size: var(--fs-lead); color: var(--muted); }
+
+/* 표제란: 도면 표제란처럼 칸을 나눈 격자. 문서에서 유일하게 힘을 준 곳 */
+.meta {
+  display: flex; flex-wrap: wrap; gap: 1px; /* 줄이 넘어가도 칸이 늘어나 남은 폭을 채운다(grid 면 빈칸이 선 색으로 남는다) */
+  max-width: var(--sheet); margin: 1.5rem 0 0;
+  background: var(--rule); border: 1.5px solid var(--ink);
+}
+.meta > div { flex: 1 1 8.5rem; padding: .45rem .75rem .5rem; background: var(--plate); }
+.meta > div:first-child { flex-basis: 17rem; }
+.meta dt { font-size: .75rem; line-height: 1.5; color: var(--muted); }
+.meta dd { margin: 0; font-size: .875rem; font-weight: 600; line-height: 1.5; font-variant-numeric: tabular-nums; }
+.meta > div:first-child dd { font-size: var(--fs-lead); font-weight: 700; }
+.meta .status { background: var(--accent); color: var(--on-accent); }
+.meta .status dt { color: inherit; }
+.meta .status dd { display: flex; align-items: center; gap: .35rem; font-weight: 700; }
+
+/* 목차: 좁은 화면에서는 표제란 아래 두 단 목록, 넓은 화면에서는 왼쪽 레일 */
+.toc { max-width: var(--sheet); margin: 1.5rem 0 0; }
+.toc-title { margin: 0 0 .35rem; font-size: var(--fs-sm); font-weight: 700; color: var(--muted); }
+.toc ol { margin: 0; padding: 0; list-style: none; counter-reset: t; columns: 2 14rem; column-gap: 2rem; }
+.toc li { counter-increment: t; break-inside: avoid; }
+/* 모션: 목차 호버는 글자 색만 150ms ease(마우스 환경에서만) */
+.toc a {
+  display: flex; align-items: baseline; gap: .6rem;
+  padding: .3rem 0; border-bottom: 1px solid var(--rule);
+  color: var(--ink); font-size: .875rem; line-height: 1.5; text-decoration: none;
+  transition: color .15s ease;
+}
+/* 장 번호가 없는 문서는 같은 자리에 장 색 사각형을 둔다 */
+.toc a::before { content: ""; flex: none; width: .5rem; height: .5rem; border-radius: 2px; background: var(--sec); transform: translateY(-.05em); }
+body:has(main.num) .toc a::before { content: counter(t); width: auto; min-width: 1.1rem; height: auto; background: none; color: var(--sec); font-weight: 700; font-variant-numeric: tabular-nums; }
+@media (hover: hover) and (pointer: fine) {
+  .toc a:hover { color: var(--sec); }
+}
+
+/* ---- 본문 ---- */
+main { display: block; counter-reset: sec; padding: 0 var(--pad) 1rem; container-type: inline-size; }
+.sec { max-width: var(--sheet); padding-top: 2.5rem; }
+.sec::after { content: ""; display: table; clear: both; } /* 난외로 나간 상자를 장 안에 가둔다 */
+
+.sec > h2 {
+  position: relative;
+  margin: 0 0 1rem; padding-top: .6rem;
+  border-top: 3px solid var(--sec);
+  font-size: var(--fs-h2); line-height: 1.35; font-weight: 700;
+}
+main.num .sec { counter-increment: sec; }
+main.num .sec > h2::before {
+  content: counter(sec);
+  margin-right: .6rem; color: var(--sec); font-variant-numeric: tabular-nums;
+}
+/* 소제목: 장 색 사각형 표지 */
+.sec > h3 { display: flex; align-items: baseline; gap: .5rem; margin: 1.5rem 0 .5rem; font-size: var(--fs-lead); line-height: 1.45; font-weight: 700; }
+.sec > h3::before { content: ""; flex: none; width: .625rem; height: .625rem; border-radius: 2px; background: var(--sec); }
+.sec > p, .sec > ul, .sec > ol, .sec > h3, .sec > details { max-width: var(--measure); }
+.sec > p { margin: 0 0 .85em; }
+.lead { font-size: var(--fs-lead); color: var(--ink); }
+/* 굵은 머리말: 문단·항목을 <b>요지.</b> 로 시작하면 훑어 읽기만으로 요지가 잡힌다 */
+.sec b, .sec strong { font-weight: 700; }
+
+/* 핵심 문장: 진한 형광펜 + 굵게. 문서당 2곳 이하 */
+mark {
+  padding: .1em .2em; border-radius: 3px;
+  background: var(--hl); color: var(--ink); font-weight: 700;
+  -webkit-box-decoration-break: clone; box-decoration-break: clone;
+}
+
+/* 목록 */
+.sec > ul { margin: 0 0 1rem; padding: 0; list-style: none; }
+.sec > ul li { position: relative; padding: .15rem 0 .15rem 1.1rem; }
+.sec > ul li::before {
+  content: ""; position: absolute; left: .15rem; top: calc(.15rem + .5lh - 2.5px);
+  width: 6px; height: 6px; border-radius: 50%; background: var(--sec);
+}
+
+/* 순서 있는 절차: 원 번호 + 가는 연결선 */
+.steps { margin: 0 0 1rem; padding: 0; list-style: none; counter-reset: s; }
+.steps li { counter-increment: s; position: relative; min-height: 1.75rem; padding: 0 0 .9rem 2.5rem; }
+.steps li::before {
+  content: counter(s); position: absolute; left: 0; top: calc(.5lh - .8125rem);
+  display: grid; place-items: center; width: 1.625rem; height: 1.625rem; border-radius: 50%;
+  background: var(--sec); color: var(--on-accent);
+  font-size: var(--fs-sm); font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums;
+}
+.steps li::after { content: ""; position: absolute; left: calc(.8125rem - .5px); top: calc(.5lh + 1.0625rem); bottom: .25rem; width: 1px; background: var(--rule-strong); }
+.steps li:last-child { padding-bottom: 0; }
+.steps li:last-child::after { display: none; }
+
+/* ---- 핵심 수치: 카드 없이 세로 선으로만 나눈 한 줄 ---- */
+.figs { clear: both; display: flex; flex-wrap: wrap; max-width: var(--sheet); margin: 1.25rem 0 1.5rem; padding: 0; }
+.figs > div { flex: 1 1 11rem; padding: .2rem 1.25rem; border-left: 1px solid var(--rule); }
+.figs > div:first-child { padding-left: 0; border-left: 0; }
+.figs dt { margin-bottom: .2rem; font-size: var(--fs-sm); color: var(--muted); }
+.figs dd { display: flex; flex-wrap: wrap; align-items: baseline; margin: 0; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.figs b { font-size: 2rem; font-weight: 700; }
+.figs > div:nth-child(5n+1) b { color: var(--c1); }
+.figs > div:nth-child(5n+2) b { color: var(--c2); }
+.figs > div:nth-child(5n+3) b { color: var(--c3); }
+.figs > div:nth-child(5n+4) b { color: var(--c4); }
+.figs > div:nth-child(5n+5) b { color: var(--c5); }
+.figs small { margin-inline: .15rem .25rem; font-size: .875rem; font-weight: 600; color: var(--muted); }
+.figs strong { font-size: 1.25rem; font-weight: 700; line-height: 1.35; }
+.figs .to { margin-inline: .35rem; font-size: 1.125rem; color: var(--muted); }
+
+/* ---- 표: 세로선·지브라 없이 머리 아래 굵은 선, 행 사이 가는 선 ----
+   폭은 내용만큼(max-content). 짧은 표는 본문 열 폭, 열이 많은 표는 main 오른쪽 끝(100cqi)까지 넓어진다.
+   셀 안쪽 여백만큼 왼쪽으로 내어 셀 글자가 본문 왼쪽 선과 맞는다. */
+.tbl-wrap {
+  clear: both;
+  width: max-content; min-width: min(100%, var(--measure)); max-width: calc(100cqi + var(--cell-x));
+  margin: 1rem 0 1.5rem calc(-1 * var(--cell-x));
+  overflow-x: auto;
+}
+/* 표 안에서는 단어 중간 줄바꿈을 막는다. 좁은 화면에서 열이 짓눌리는 대신 표가 가로로 스크롤된다 */
+table { width: 100%; border-collapse: collapse; font-size: var(--fs-tbl); line-height: 1.55; overflow-wrap: normal; }
+caption { caption-side: top; padding: 0 var(--cell-x) .5rem; text-align: left; font-size: var(--fs-sm); font-weight: 700; }
+th, td { padding: .5rem var(--cell-x); text-align: left; vertical-align: top; }
+/* 머리는 장 색 옅은 띠 + 장 색 굵은 선, 본문은 밝은 판 위에 짝수 행만 옅게 칠한다(열이 많은 표에서 행을 따라 읽기 쉽게) */
+thead th { padding-block: .45rem; vertical-align: bottom; background: var(--sec-tint); border-bottom: 2px solid var(--sec); font-size: var(--fs-sm); font-weight: 700; }
+tbody { background: var(--plate); }
+tbody tr:nth-child(even) { background: var(--zebra); }
+tbody th, tbody td { border-bottom: 1px solid var(--rule); }
+tbody tr:last-child > * { border-bottom-color: var(--rule-strong); }
+tbody th { font-weight: 600; }
+th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; } /* main.num(장 번호)과 겹치지 않게 셀로 한정 */
+@media (hover: hover) and (pointer: fine) {
+  tbody tr:hover { background: var(--sec-tint); } /* 열이 많은 표에서 가로로 읽어 갈 때 행을 놓치지 않게 */
+}
+tr { break-inside: avoid; }
+
+/* ---- 도표 판: 캡션(제목·확대)이 위, 그림이 아래 ----
+   SVG 는 판 폭에 맞춰 늘어나므로 viewBox 가로를 표시 폭(약 880)에 맞춰 그린다 */
+figure {
+  clear: both; display: flex; flex-direction: column;
+  max-width: var(--sheet); margin: 1.25rem 0 1.5rem;
+  background: var(--plate); border: 1px solid var(--rule); border-radius: var(--r-plate);
+}
+figcaption { order: -1; display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .4rem .5rem .4rem 1rem; border-bottom: 1px solid var(--rule); }
+figcaption p { display: flex; align-items: baseline; gap: .5rem; margin: 0; font-size: var(--fs-sm); font-weight: 700; color: var(--ink); }
+figcaption p::before { content: ""; flex: none; width: .5rem; height: .5rem; border-radius: 2px; background: var(--sec); }
+figcaption .btn { min-height: 1.75rem; }
+/* 화면 캡처 판: figure.shot > img(가로 화면) 또는 .pair > img 여럿(세로로 긴 패널 캡처를 나란히) */
+figure.shot img { display: block; width: 100%; height: auto; padding: .75rem; }
+figure.shot .pair { display: flex; flex-wrap: wrap; justify-content: center; gap: .75rem; padding: .75rem; }
+figure.shot .pair img { flex: 0 1 18rem; width: auto; min-width: 0; max-width: 100%; padding: 0; border: 1px solid var(--rule); border-radius: var(--r-ctl); }
+figure.shot img { cursor: zoom-in; } /* 누르면 dialog#dlg 로 확대(doc.js). 캡처는 글자가 작아 본문 폭에서는 읽기 어렵다 */
+.chart { display: block; width: 100%; height: auto; padding: 1rem 1.25rem; overflow: visible; }
+
+/* 도표·도식 클래스. 색은 클래스로만 준다(인라인 fill 금지) */
+.chart text { fill: var(--ink); font-family: var(--sans); font-size: 12px; }
+.chart .axis { stroke: var(--rule-strong); stroke-width: 1; }
+.chart .bar-old { fill: var(--bar-old); }
+.chart .bar-new { fill: var(--bar-new); }
+/* 계열색 s1~s5 */
+.chart .s1 { fill: var(--c1); } .chart .s2 { fill: var(--c2); } .chart .s3 { fill: var(--c3); } .chart .s4 { fill: var(--c4); } .chart .s5 { fill: var(--c5); }
+.chart .val { font-weight: 700; font-variant-numeric: tabular-nums; }
+.chart .fr { fill: var(--paper); stroke: var(--rule-strong); stroke-width: 1; }
+/* 도식 상자 분류색 fr a~f: 옅은 면 + 같은 색 테두리. 범례를 도표 안에 둔다 */
+.chart .fr.a { --k: var(--c1); } .chart .fr.b { --k: var(--c2); } .chart .fr.c { --k: var(--c3); }
+.chart .fr.d { --k: var(--c4); } .chart .fr.e { --k: var(--c5); } .chart .fr.f { --k: var(--c6); }
+.chart .fr:is(.a, .b, .c, .d, .e, .f) { fill: color-mix(in srgb, var(--k) 12%, var(--plate)); stroke: var(--k); stroke-width: 1.4; }
+.chart .pn { fill: var(--rule); stroke: none; }
+.chart .ln { fill: none; stroke: var(--rule-strong); stroke-width: 1.25; }
+.chart .ah { fill: var(--rule-strong); stroke: none; }            /* 화살촉 */
+.chart .sk { fill: var(--rule); stroke: none; }
+.chart .dim { fill: var(--muted); }
+.chart .bd { font-weight: 700; }
+.chart .sm { font-size: 10.5px; }
+.chart .lg { font-size: 14px; font-weight: 700; }
+.chart .pri { fill: var(--accent); stroke: none; }
+.chart .pri-t { fill: var(--on-accent); font-weight: 700; }
+.chart .ghost { fill: none; stroke: var(--ink); stroke-width: 1; }
+.chart .tag { fill: none; stroke: var(--muted); stroke-width: 1; }
+.chart .tag-on { fill: var(--ink); stroke: none; }
+.chart .inv { fill: var(--paper); font-weight: 700; }
+.chart .dng-t { fill: var(--danger-fg); font-weight: 700; }
+.chart .later { fill: none; stroke: var(--muted); stroke-width: 1.25; stroke-dasharray: 5 4; }
+.chart .hot { fill: none; stroke: var(--accent); stroke-width: 2.5; }
+.chart .no { fill: var(--ink); stroke: none; }
+.chart .no-t { fill: var(--paper); font-size: 11px; font-weight: 700; text-anchor: middle; }
+
+/* ---- 강조 상자 3종: 면 색 + 아이콘 + (경고만) 테두리. 한쪽 굵은 띠는 쓰지 않는다 ---- */
+.note {
+  max-width: var(--measure); margin: 1rem 0; padding: .6rem .9rem .7rem;
+  border-radius: var(--r-ctl); font-size: .875rem; line-height: 1.65;
+}
+.note p { margin: 0; }
+.note-title { display: flex; align-items: center; gap: .4rem; margin-bottom: .2rem !important; font-weight: 700; }
+.ic { flex: none; width: 1.2em; height: 1.2em; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.note-info { background: color-mix(in srgb, var(--accent2) 11%, var(--plate)); }
+.note-info .note-title { color: var(--accent2); }
+.note-caution { background: var(--caution-bg); }
+.note-caution .note-title { color: var(--caution-fg); }
+.note-danger { background: var(--danger-bg); border: 1.5px solid var(--danger-fg); }
+.note-danger .note-title { color: var(--danger-fg); }
+
+/* ---- 코드 ---- */
+pre.code {
+  clear: both; max-width: var(--sheet); margin: 1rem 0 1.5rem; padding: 0; overflow-x: auto;
+  background: var(--code-bg); color: var(--code-fg);
+  border: 1px solid var(--code-line); border-radius: var(--r-plate);
+  font: 400 .8125rem/1.65 var(--mono), var(--sans);
+  white-space: pre; overflow-wrap: normal; tab-size: 2;
+}
+pre.code[data-label]::before {
+  content: attr(data-label);
+  position: sticky; left: 0; display: block; padding: .35rem 1rem;
+  border-bottom: 1px solid var(--code-line);
+  font: 600 .75rem/1.5 var(--sans); color: var(--code-sub);
+}
+pre.code code { display: block; min-width: max-content; padding: .75rem 1rem .85rem; }
+.code .k { color: var(--code-key); }
+.code .s { color: var(--code-str); }
+.code .n { color: var(--code-num); }
+
+/* ---- 접이식 Q&A ---- */
+details.qa { border-bottom: 1px solid var(--rule); }
+details.qa:first-of-type { border-top: 1px solid var(--rule); }
+details.qa summary {
+  position: relative; display: flex; align-items: center;
+  min-height: 2.75rem; padding: .45rem 0 .45rem 1.6rem;
+  font-weight: 600; list-style: none; cursor: pointer;
+}
+details.qa summary::-webkit-details-marker { display: none; }
+/* 모션: +/- — 세로 막대를 90도 눕혀 가로 막대에 겹친다. 160ms ease-out, transform 만 */
+details.qa summary::before,
+details.qa summary::after {
+  content: ""; position: absolute; left: .1rem; top: 50%;
+  width: .75rem; height: 2px; margin-top: -1px; background: var(--accent);
+}
+details.qa summary::after { transform: rotate(90deg); transition: transform .16s var(--ease-out); }
+details.qa[open] summary::after { transform: rotate(0deg); }
+@media (hover: hover) and (pointer: fine) {
+  details.qa summary:hover { color: var(--accent); }
+}
+/* 모션: 답변은 열 때만 4px 위에서 180ms 페이드인. 닫을 때는 즉시 */
+.ans { padding: 0 0 .9rem 1.6rem; animation: ans-in .18s var(--ease-out); }
+.ans p { margin: 0; }
+@keyframes ans-in { from { opacity: 0; transform: translateY(-4px); } }
+
+/* ---- 꼬리말 ---- */
+.doc-foot { padding: 1.5rem var(--pad) 2.5rem; color: var(--muted); font-size: var(--fs-sm); }
+.doc-foot p { max-width: var(--sheet); margin: 0; padding-top: .75rem; border-top: 1px solid var(--rule); }
+
+/* ---- 확대 모달 ---- */
+/* 모션: 열 때 200ms / 닫을 때 120ms ease-out, opacity + scale(.985)만. 배경막도 같은 곡선·길이 */
+dialog.dlg {
+  width: min(96vw, 100rem); max-width: none; max-height: 94dvh; margin: auto; padding: 0; overflow: auto;
+  background: var(--plate); color: var(--ink);
+  border: 1px solid var(--rule); border-radius: var(--r-plate);
+  opacity: 0; transform: scale(.985);
+  transition: opacity .12s var(--ease-out), transform .12s var(--ease-out), overlay .12s allow-discrete, display .12s allow-discrete;
+}
+dialog.dlg[open] {
+  opacity: 1; transform: none;
+  transition: opacity .2s var(--ease-out), transform .2s var(--ease-out), overlay .2s allow-discrete, display .2s allow-discrete;
+}
+@starting-style { dialog.dlg[open] { opacity: 0; transform: scale(.985); } }
+dialog.dlg::backdrop {
+  background: color-mix(in srgb, var(--scrim) 0%, transparent);
+  transition: background-color .12s var(--ease-out), overlay .12s allow-discrete, display .12s allow-discrete;
+}
+dialog.dlg[open]::backdrop { background: color-mix(in srgb, var(--scrim) 60%, transparent); transition-duration: .2s; }
+@starting-style { dialog.dlg[open]::backdrop { background: color-mix(in srgb, var(--scrim) 0%, transparent); } }
+.dlg-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .4rem .5rem .4rem 1rem; border-bottom: 1px solid var(--rule); }
+.dlg-head form { margin: 0; }
+.dlg-title { margin: 0; font-size: var(--fs-sm); font-weight: 700; }
+.dlg-body { padding: 1rem; overflow-x: auto; }
+.dlg-body .chart { max-height: calc(94dvh - 5rem); }
+@media (max-width: 600px) { .dlg-body .chart { min-width: 44rem; max-height: none; } } /* 폰에서는 창보다 넓게 두고 가로로 밀어 읽는다 */
+/* 캡처 확대: 넓은 화면에서는 창 높이에 맞추고, 폰에서는 도표처럼 창보다 넓게 두고 밀어 읽는다 */
+.dlg-body > img { display: block; width: auto; height: auto; max-width: 100%; max-height: calc(94dvh - 5rem); margin: 0 auto; }
+@media (max-width: 600px) { .dlg-body > img { width: 44rem; max-width: none; max-height: none; } }
+
+/* ---- 넓은 화면: 왼쪽 목차 레일 + 난외 열 ---- */
+@media (min-width: 75rem) {
+  /* 시트는 남는 가로폭을 모두 쓰되 72rem 에서 멈춘다(도표 글자가 지나치게 커지지 않게). 본문 열 폭은 그대로다 */
+  :root { --sheet: min(100cqi, 72rem); }
+  body {
+    display: grid;
+    grid-template-columns: [rail-start] var(--rail) [rail-end] var(--rail-gap) [sheet-start] minmax(0, 1fr) [sheet-end];
+    padding-inline: var(--pad);
+  }
+  .doc-head { display: contents; }
+  .doc-head > h1, .subtitle, .meta, main, .doc-foot { grid-column: sheet; }
+  .doc-head > h1 { padding-top: 2.5rem; }
+  main, .doc-foot { padding-inline: 0; }
+  .toc {
+    grid-column: rail; grid-row: 1 / span 5; align-self: start;
+    position: sticky; top: var(--bar-h);
+    max-height: calc(100dvh - var(--bar-h)); overflow-y: auto;
+    margin: 0; padding: 2.75rem 0 1.5rem;
+  }
+  .toc ol { columns: auto; }
+  .toc a { padding-block: .35rem; }
+  /* 장 번호를 레일과 시트 사이 여백에 내어 건다 */
+  main.num .sec > h2::before { position: absolute; right: 100%; width: var(--rail-gap); padding-right: 1rem; margin: 0; text-align: right; }
+  /* 참고·주의: 설명하려는 문단 바로 앞 높이에서 난외 열로 나간다. 경고는 본문 흐름에 남는다.
+     뒤에 문단이 바로 이어질 때만(상자 2개 연속까지) 나간다. 장 끝이나 표·도표 앞이면 옆이 비므로 본문 열에 둔다 */
+  :is(.note-info, .note-caution):is(:has(+ :is(p, ul, ol, h3, details)), :has(+ .note + :is(p, ul, ol, h3, details))) {
+    float: right; clear: right; width: var(--gutter); margin: .3rem 0 1rem; font-size: var(--fs-sm);
+  }
+}
+
+/* ---- 좁은 화면 ---- */
+@media (max-width: 600px) {
+  :root { --fs-h1: 1.5rem; --fs-h2: 1.1875rem; }
+  .toolbar label { display: none; }
+  .figs { display: block; }
+  .figs > div { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 1rem; padding: .5rem 0; border-left: 0; border-top: 1px solid var(--rule); }
+  .figs > div:first-child { border-top: 0; }
+  .figs dt { margin: 0; }
+  .figs b { font-size: 1.625rem; }
+  .tbl-wrap { width: auto; min-width: 0; max-width: none; margin-inline: calc(-1 * var(--pad)); padding-inline: calc(var(--pad) - var(--cell-x)); }
+}
+@media (max-width: 479px) { .toolbar-id { display: none; } .toolbar { justify-content: flex-end; } }
+@media (pointer: coarse) {
+  :root { --bar-h: 3.25rem; }
+  .btn, .toolbar select, .toc a { min-height: 44px; }
+  .toc a { align-items: center; }
+}
+
+/* ---- 인쇄(A4 세로): base.css 기본에 더해 한 열로 펼치고 표 글자를 줄인다 ---- */
+@media print {
+  @page { size: A4; margin: 14mm 12mm 16mm; }
+  :root { --paper: #fff; --plate: #fff; --zebra: #F4F6F6; --code-bg: #fff; --code-fg: #000; --code-sub: #444; --code-line: #999; --code-key: #0B6E69; --code-str: #7D4E00; --code-num: #B42318; --bar-h: 0px; --pad: 0px; }
+  body { font-size: 10pt; }
+  .doc-head { padding-top: 0; }
+  .sec, .meta, .subtitle, .doc-head h1, figure, pre.code, .figs { max-width: none; }
+  .meta .status { background: #fff; color: #000; }
+  .tbl-wrap { width: auto; min-width: 0; max-width: none; margin-left: 0; overflow: visible; }
+  table { font-size: 8.5pt; }
+  th.num, td.num { white-space: normal; }
+  .sec > h2 { break-after: avoid; }
+  tbody tr:hover { background: none; }
+  * { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <symbol id="i-info" viewBox="0 0 20 20"><circle cx="10" cy="10" r="8"/><path d="M10 9v5M10 6.2v.1"/></symbol>
+  <symbol id="i-caution" viewBox="0 0 20 20"><path d="M10 2.5 18 16.5H2Z"/><path d="M10 8v4M10 14.2v.1"/></symbol>
+  <symbol id="i-danger" viewBox="0 0 20 20"><path d="M7 2.5h6L17.5 7v6L13 17.5H7L2.5 13V7Z"/><path d="M10 6v5M10 13.7v.1"/></symbol>
+  <symbol id="i-status" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.5"/><path d="M10 2.5a7.5 7.5 0 0 1 0 15Z" fill="currentColor"/></symbol>
+</svg>
+
+<div class="toolbar">
+  <span class="toolbar-id">LiveTrans #44</span>
+  <button type="button" class="btn" data-print>인쇄</button>
+</div>
+<header class="doc-head">
+  <h1>TinyASR와 Apple Speech 비교</h1>
+  <p class="subtitle">LiveTrans 단일 언어 파일·한일 혼용 실시간 전사 적용 판정</p>
+  <dl class="meta">
+    <div><dt>근거</dt><dd><a href="https://github.com/manuel71sj/live-trans/issues/44">LiveTrans #44</a></dd></div>
+    <div><dt>환경</dt><dd>Apple M5 · macOS 27.2.1</dd></div>
+    <div><dt>입력</dt><dd>로컬 한일 합성 음성</dd></div>
+    <div class="status"><dt>판정</dt><dd><svg class="ic" aria-hidden="true"><use href="#i-status"/></svg>Apple Speech 유지</dd></div>
+  </dl>
+  <nav class="toc" aria-labelledby="toc-t">
+    <p class="toc-title" id="toc-t">목차</p>
+    <ol>
+      <li><a href="#decision">적용 판정</a></li>
+      <li><a href="#quality">파일·혼용 품질</a></li>
+      <li><a href="#timing">지연·자원 사용</a></li>
+      <li><a href="#translation">번역 손실</a></li>
+      <li><a href="#release">iOS·배포</a></li>
+      <li><a href="#method">입력과 재현 조건</a></li>
+    </ol>
+  </nav>
+</header>
+<main>
+  <section class="sec" id="decision">
+    <h2>적용 판정</h2>
+    <p class="lead"><mark>혼용 실시간 전사는 Apple Speech를 기본으로 유지합니다.</mark> TinyASR 단일 언어 파일 전사는 다음 품질 검증에 쓸 후보입니다. 앱에 링크하거나 모델을 넣는 것은 보류합니다.</p>
+    <ul>
+      <li><b>단일 언어 파일.</b> 로컬 PoC에서 한일 모두 두 발언을 전사했습니다. 이 입력의 문자 오류율은 두 엔진이 같았습니다. 실제 회의·장시간 파일까지 검증한 결과는 아닙니다.</li>
+      <li><b>한일 혼용.</b> 발화 구간을 미리 알고도 아주 짧은 일본어 답변을 잃었고, 한 구간에 언어가 겹치거나 이어지면 라우팅이나 병합 모두 한계가 있었습니다. 병합의 1차 번역 지연도 제품에서 재지 않았습니다.</li>
+      <li><b>제품 변경 없음.</b> Apple Speech, 기존 Apple Translation, 앱의 의존성과 릴리스 경로를 바꾸지 않았습니다.</li>
+    </ul>
+  </section>
+  <section class="sec" id="quality">
+    <h2>파일·혼용 품질</h2>
+    <p><b>지표.</b> 언어별 발언을 시간순으로 이어 붙여 공백·문장부호를 제거하고 NFKC로 정규화했습니다. 문자 오류율(CER)은 언어별 편집 거리의 합을 정답 문자 수의 합으로 나눈 백분율입니다. 한자·한글 숫자와 숫자 표기는 별개로 셌습니다. 누락은 그 언어의 확정 구간이 기준 발화 길이의 25%를 넘게 덮지 못한 발화 수입니다. 나머지 부분 오인식은 CER와 결과 예시로 봅니다.</p>
+    <div class="tbl-wrap" tabindex="0" role="region" aria-labelledby="quality-caption">
+      <table>
+        <caption id="quality-caption">로컬 합성 발화 정답 대비 CER와 누락</caption>
+        <thead><tr><th scope="col">입력</th><th scope="col">경로</th><th scope="col" class="num">CER</th><th scope="col" class="num">누락 / 전체</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">일본어 단독</th><td>Apple 파일 · TinyASR 파일</td><td class="num">각 3.0%</td><td class="num">각 0 / 2</td></tr>
+          <tr><th scope="row">한국어 단독</th><td>Apple 파일 · TinyASR 파일</td><td class="num">각 6.5%</td><td class="num">각 0 / 2</td></tr>
+          <tr><th scope="row">짧은 응답 포함 교대</th><td>Apple / TinyASR 라우팅 / TinyASR 병합</td><td class="num">19.4% / 13.9% / 41.7%</td><td class="num">0 / 4 · 1 / 4 · 2 / 4</td></tr>
+          <tr><th scope="row">동시 발화</th><td>Apple / TinyASR 라우팅 / TinyASR 병합</td><td class="num">70.0% / 100.0% / 100.0%</td><td class="num">1 / 2 · 2 / 2 · 2 / 2</td></tr>
+          <tr><th scope="row">무음 없는 문장 중 전환</th><td>Apple / TinyASR 라우팅 / TinyASR 병합</td><td class="num">0.0% / 63.2% / 26.3%</td><td class="num">0 / 2 · 1 / 2 · 0 / 2</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <ul>
+      <li><b>발화 단위 라우팅.</b> 실험에서 아는 구간 경계에 실제 <code>tinylid_detect</code>와 VAD를 적용하고 선택된 언어의 파일 모드로 전사했습니다. 약 225ms 일본어 응답은 LID가 음성 없음으로 판정했습니다. 동시 발화 구간은 일본어로 선택했지만 파일 결과가 비었습니다. 문장 안 전환은 한 언어로만 라우팅돼 한국어가 빠졌습니다. 실제 회의에서 경계를 찾는 정확도는 이 수치에 포함되지 않습니다.</li>
+      <li><b>이중 모델 병합과 중복.</b> 한일 모델을 같은 입력에서 각각 실행한 뒤, 각 확정 결과의 오디오 구간을 TinyLID로 판정해 모델 언어와 맞을 때만 시간순으로 남겼습니다. 교대 입력에서 같은 일본어 예산 발화를 한국어 모델도 <q lang="ko">요산의사료를목요일까지확인합니다</q>로 중복 출력했고 병합으로 이 중복 한 건은 제거했습니다. 문장 안 전환에서는 양쪽을 남겼지만 일본어 쪽에서 뒤 구절의 잘못된 해석이 추가됐습니다. 두 사람이 동시에 말한 입력은 신뢰할 만한 결과를 얻지 못했습니다. 발화 수에 맞춰 분리됐다는 뜻은 아닙니다.</li>
+      <li><b>고정 언어 한 개로 들은 혼용.</b> 교대 입력에서 일본어 모델만 쓰면 CER 52.8%, 한국어 모델만 쓰면 88.9%였습니다. 자동 전환을 제공하는 방식이 아닙니다.</li>
+    </ul>
+  </section>
+  <section class="sec" id="timing">
+    <h2>지연·자원 사용</h2>
+    <aside class="note note-caution"><b>실험 시간축.</b> 첫 자막은 비어 있지 않은 중간 결과, 확정은 엔진의 첫 최종 전사입니다. 앱의 문단 마감과 같지 않습니다.</aside>
+    <p>Apple은 분석기 준비 직후부터, TinyASR는 독립 프로세스 실행부터의 경과 시간입니다. 양쪽 모두 200ms 단위의 같은 PCM으로 실시간 속도를 맞췄지만 초기화와 배치 방식은 다릅니다. 병합은 같은 PCM에서 얻은 두 출력을 사후 비교했으므로 병렬 배포에서의 지연·메모리 수치로 합산하지 않습니다.</p>
+    <div class="tbl-wrap" tabindex="0" role="region" aria-labelledby="timing-caption">
+      <table>
+        <caption id="timing-caption">단일 파일과 스트림의 대표 관찰값</caption>
+        <thead><tr><th scope="col">입력</th><th scope="col">엔진</th><th scope="col" class="num">첫 자막 (초)</th><th scope="col" class="num">첫 확정 (초)</th><th scope="col" class="num">파일 모드 전체 (초)</th><th scope="col" class="num">스트림 최대 RSS (MiB)</th><th scope="col" class="num">스트림 CPU (초)</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">일본어</th><td>Apple Speech</td><td class="num">8.38</td><td class="num">8.73</td><td class="num">0.25</td><td class="num">18.8</td><td class="num">0.06</td></tr>
+          <tr><th scope="row">일본어</th><td>TinyASR</td><td class="num">0.67</td><td class="num">8.41</td><td class="num">0.48</td><td class="num">165.1</td><td class="num">3.17</td></tr>
+          <tr><th scope="row">한국어</th><td>Apple Speech</td><td class="num">7.06</td><td class="num">7.18</td><td class="num">0.16</td><td class="num">18.6</td><td class="num">0.04</td></tr>
+          <tr><th scope="row">한국어</th><td>TinyASR</td><td class="num">0.86</td><td class="num">5.15</td><td class="num">0.35</td><td class="num">110.8</td><td class="num">2.66</td></tr>
+          <tr><th scope="row">교대</th><td>Apple Speech 두 언어</td><td class="num">10.01</td><td class="num">10.06</td><td class="num">—</td><td class="num">19.1</td><td class="num">0.07</td></tr>
+          <tr><th scope="row">교대</th><td>TinyASR 일본어</td><td class="num">0.64</td><td class="num">10.47</td><td class="num">—</td><td class="num">223.5</td><td class="num">4.40</td></tr>
+          <tr><th scope="row">교대</th><td>TinyASR 한국어</td><td class="num">0.65</td><td class="num">4.70</td><td class="num">—</td><td class="num">173.2</td><td class="num">4.01</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><b>첫 자막이 빨라도 번역은 먼저 나오지 않을 수 있습니다.</b> 예를 들어 일본어 입력 끝은 7.88초이고, 첫 확정은 Apple 8.73초·TinyASR 8.41초였습니다. 이 짧은 입력을 중지 후 한 문단으로 보낸다고 가정하면 확정 뒤 Apple Translation은 각각 0.70초·0.67초였습니다. 제품의 실제 문단 마감·UI·후보정까지 재현한 값은 아닙니다. 특히 두 엔진의 첫 자막 수치를 LiveTrans의 UI 속도로 일반화하지 않습니다.</p>
+    <p><b>전력은 미측정입니다.</b> CPU와 RSS는 <code>/usr/bin/time -l</code>이 측정한 실행 프로세스만의 값으로, Apple 시스템 서비스의 메모리·CPU와 전력은 포함하지 않습니다. Mac이 AC에 연결돼 있었고 <code>powermetrics</code>는 관리자 권한을 요구했습니다. CPU 시간을 전력으로 환산하지 않았습니다.</p>
+  </section>
+  <section class="sec" id="translation">
+    <h2>번역 손실</h2>
+    <p>확정 일본어에 설치된 Apple Translation의 동일한 일본어→한국어 경로를 적용했습니다. 한국어 발언은 LiveTrans의 동일 언어 처리와 같이 그대로 비교했습니다. 외부 후보정 모델을 호출하지 않았습니다.</p>
+    <div class="tbl-wrap" tabindex="0" role="region" aria-labelledby="translation-caption">
+      <table>
+        <caption id="translation-caption">번역에 드러난 원전사 손실</caption>
+        <thead><tr><th scope="col">입력</th><th scope="col">검증한 의미</th><th scope="col">관찰</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">일본어 단독</th><td>내일 오후 3시 회의, 목요일까지 예산 자료 확인</td><td>두 엔진 모두 보존했습니다.</td></tr>
+          <tr><th scope="row">짧은 교대</th><td>일본어 응답과 목요일 확인, 한국어의 2층 작은 방</td><td>Apple에 불필요한 ‘정말’이 붙고 ‘작은 방’이 빠졌습니다. TinyASR 라우팅은 일본어 응답을 잃고, 병합은 한국어 장소 발언도 잃었습니다.</td></tr>
+          <tr><th scope="row">동시 발화</th><td>목요일 자료 확인, 2층 작은 방</td><td>Apple은 예산 발언을 잃고 한국어 ‘방’을 ‘탕’으로 남겼습니다. TinyASR 일본어 단독의 후보는 ‘예산 20일에 난장합니다’로 번역됐으며 라우팅·병합은 확정 텍스트가 없었습니다.</td></tr>
+          <tr><th scope="row">문장 중 전환</th><td>예산은 다음 주 다시 이야기</td><td>Apple은 양 구절을 보존했습니다. TinyASR 병합은 한국어 구절을 보존했지만, 일본어 쪽에서 ‘말할 수 없는 어둠’이라는 의미를 더했습니다. 라우팅은 한국어를 잃었습니다.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+  <section class="sec" id="release">
+    <h2>iOS·배포 조건</h2>
+    <ul>
+      <li><b>iOS 실측 없음.</b> macOS arm64 실행 결과를 iOS 결과로 보지 않습니다. iOS SDK 대상 정적 라이브러리, 실기기 메모리·배터리, 앱 번들·모델 배포를 별도로 검증해야 합니다.</li>
+      <li><b>런타임·모델 둘 다 GPL.</b> 고정 런타임의 <code>Cargo.toml</code>은 <code>GPL-3.0-or-later</code>이고 모델 카드는 양자화 모델과 체크포인트에도 GPL v3 이상을 명시합니다. 로컬 파일 PoC를 실행하는 것과 제품을 배포하는 것은 다릅니다. 결합 배포 시 라이선스 고지, 결합물에 적용되는 조건, 대응 소스 제공 방식, 해당 시 설치 정보와 추가 제한을 검토해야 합니다. 무료 또는 상업 배포를 가르는 면제는 아닙니다.</li>
+      <li><b>서명은 라이선스를 대신하지 않습니다.</b> 현재 macOS는 ad-hoc 앱 빌드와 Sparkle 업데이트 ZIP 서명을 사용합니다. 외부 macOS 배포를 위한 Developer ID·공증 여부와 iOS의 자동 서명·배포 프로비저닝 및 App Store 조건은 각각 검토 대상입니다. GPL 준수 또는 App Store 배포 가능 판정을 내린 것이 아닙니다.</li>
+    </ul>
+    <p><b>공식 근거.</b> <a href="https://www.gnu.org/licenses/gpl-3.0.html#section5">GPL v3 §§5–6</a>, <a href="https://huggingface.co/TelegramMessenger/TinyASR/blob/7a22af6ecb5b28aab96afb92be6b528b079a4d7d/README.md#license">TinyASR 모델 카드의 라이선스</a>, <a href="https://github.com/dkaraush/tinyasr/blob/39021c5372df3d311c9968583c60331e03ab097b/Cargo.toml">TinyASR 런타임 매니페스트</a>, <a href="https://developer.apple.com/help/account/certificates/certificates-overview/">Apple 배포 서명 안내</a>.</p>
+  </section>
+  <section class="sec" id="method">
+    <h2>입력과 재현 조건</h2>
+    <figure>
+      <svg class="chart" viewBox="0 0 880 140" role="img" aria-label="같은 PCM을 두 전사기로 입력한 뒤 확정 원문을 같은 번역기로 비교합니다.">
+        <rect class="fr" x="12" y="50" width="185" height="40" rx="6"/>
+        <text x="104" y="75" text-anchor="middle" class="bd">동일한 16kHz PCM</text>
+        <path class="ln" d="M197 70 H218 V36 H244 M218 70 V104 H244"/>
+        <path class="ah" d="M244 31 L252 36 L244 41 Z M244 99 L252 104 L244 109 Z"/>
+        <rect class="fr" x="252" y="16" width="210" height="40" rx="6"/>
+        <text x="357" y="41" text-anchor="middle">Apple SpeechAnalyzer</text>
+        <rect class="fr" x="252" y="84" width="210" height="40" rx="6"/>
+        <text x="357" y="109" text-anchor="middle">기존 TinyASR C PoC</text>
+        <path class="ln" d="M462 36 H508 V104 H462 M508 70 H539"/>
+        <path class="ah" d="M539 65 L547 70 L539 75 Z"/>
+        <rect class="fr" x="547" y="50" width="320" height="40" rx="6"/>
+        <text x="707" y="75" text-anchor="middle" class="bd">확정 원문 비교 · 동일한 Apple Translation</text>
+      </svg>
+      <figcaption>
+        <p>녹음 입력이나 모델 변경 없이 독립 프로세스에서 전사·번역을 비교했습니다.</p>
+        <button type="button" class="btn" data-zoom>도식 확대</button>
+      </figcaption>
+    </figure>
+    <p>이전 기획의 <code>scripts/tinyasr-poc.c</code>를 변경하지 않았습니다. 런타임 <code>39021c5372df3d311c9968583c60331e03ab097b</code>와 모델 <code>7a22af6ecb5b28aab96afb92be6b528b079a4d7d</code>를 고정했습니다. Apple 비교기는 <code>SpeechAnalyzer</code>와 <code>SpeechTranscriber</code>의 중간·확정 결과를 읽었으며, 혼용에서는 LiveTrans와 같이 한글 포함과 신뢰도·겹침 기준으로 최종 결과를 골랐습니다. 실제 애플리케이션의 후보정이나 실사용 발언은 포함하지 않았습니다.</p>
+    <div class="tbl-wrap" tabindex="0" role="region" aria-labelledby="samples-caption">
+      <table>
+        <caption id="samples-caption">합성 음성 정답과 시작 오프셋 (초)</caption>
+        <thead><tr><th scope="col">입력</th><th scope="col">발언과 시작 위치</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">일본어 단독</th><td>0.25 <span lang="ja">会議は明日の午後三時に始まります。</span> / 3.70 <span lang="ja">予算の資料を木曜日までに確認します。</span></td></tr>
+          <tr><th scope="row">한국어 단독</th><td>0.25 회의 자료는 내일 오후 세 시까지 보내 주세요. / 3.70 회의 장소는 이 층 작은 방입니다.</td></tr>
+          <tr><th scope="row">교대</th><td>0.25 <span lang="ja">はい。</span> / 1.65 네, 맞아요. / 3.10 예산 자료 일본어 / 6.65 회의 장소 한국어</td></tr>
+          <tr><th scope="row">동시 발화</th><td>0.25 예산 자료 일본어 + 0.75 회의 장소 한국어</td></tr>
+          <tr><th scope="row">문장 중 전환</th><td>0.25 <span lang="ja">予算については、</span> / 1.44 다음 주에 다시 이야기합니다.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>macOS <code>say</code>의 Kyoko·Yuna, 속도 175, 16kHz 모노 Float32 PCM을 사용했습니다. 발화 앞뒤의 합성 공백을 잘라 시점을 맞췄고 끝에 1초 무음을 추가했습니다. 파일 모드는 가능한 속도로, 스트림은 200ms씩 실제 속도로 공급했습니다. 위 표의 값은 이 입력을 한 번씩 측정한 결과입니다. 배경 잡음·실제 인명·긴 회의·iOS·권한 거부·제품 전체 지연은 포함하지 않습니다.</p>
+  </section>
+</main>
+<footer class="doc-foot">LiveTrans #44 · 합성 입력 실측 및 배포 조건 확인</footer>
+<dialog class="dlg" id="dlg" aria-labelledby="dlg-t">
+  <div class="dlg-head">
+    <p class="dlg-title" id="dlg-t"></p>
+    <form method="dialog"><button type="submit" class="btn">닫기</button></form>
+  </div>
+  <div class="dlg-body"></div>
+</dialog>
+<script>(function () {
+  var root = document.documentElement;
+  var sel = document.getElementById('lang');
+
+  // 언어 전환: <html lang> 을 바꾸면 CSS 가 나머지를 처리한다. 탭 제목도 h1 에서 가져온다.
+  function setLang(v) {
+    root.lang = v;
+    var h = document.querySelector('h1 [data-lang="' + v + '"]');
+    if (h) document.title = h.textContent.trim().replace(/\s+/g, ' ');
+  }
+  // 단일 언어 문서(build --lang ja|ko)에는 select 가 없다.
+  if (sel) {
+    setLang(sel.value); // 새로고침 때 브라우저가 복원한 select 값과 맞춘다
+    sel.addEventListener('change', function () { setLang(sel.value); });
+  }
+
+  document.querySelectorAll('[data-print]').forEach(function (b) {
+    b.addEventListener('click', function () { window.print(); });
+  });
+
+  // 도표 확대: figure 의 svg 와 캡션을 복제해 하나뿐인 dialog 에 넣는다.
+  var dlg = document.getElementById('dlg');
+  if (dlg) {
+    document.querySelectorAll('[data-zoom]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var fig = b.closest('figure');
+        dlg.querySelector('.dlg-title').innerHTML = fig.querySelector('figcaption p').innerHTML;
+        dlg.querySelector('.dlg-body').replaceChildren(fig.querySelector('.chart').cloneNode(true));
+        dlg.showModal();
+      });
+    });
+    // 화면 캡처 확대: figure.shot 의 img 를 누르면(Enter·Space 도) 그 이미지와 캡션을 같은 dialog 에 넣는다.
+    // .pair 처럼 한 판에 여러 장이면 누른 한 장만 연다.
+    document.querySelectorAll('figure.shot img').forEach(function (img) {
+      img.tabIndex = 0;
+      img.setAttribute('role', 'button');
+      function open() {
+        var big = img.cloneNode(true);
+        big.removeAttribute('tabindex');
+        big.removeAttribute('role');
+        dlg.querySelector('.dlg-title').innerHTML = img.closest('figure').querySelector('figcaption p').innerHTML;
+        dlg.querySelector('.dlg-body').replaceChildren(big);
+        dlg.showModal();
+      }
+      img.addEventListener('click', open);
+      img.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); }
+      });
+    });
+    dlg.addEventListener('click', function (e) { if (e.target === dlg) dlg.close(); });
+  }
+
+  // 인쇄할 때는 접힌 Q&A 를 모두 펼쳤다가 되돌린다.
+  var folded = [];
+  window.addEventListener('beforeprint', function () {
+    folded = [];
+    document.querySelectorAll('details:not([open])').forEach(function (d) { d.open = true; folded.push(d); });
+  });
+  window.addEventListener('afterprint', function () {
+    folded.forEach(function (d) { d.open = false; });
+  });
+})();
+</script>
+</body>
+</html>

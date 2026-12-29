@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TinyASR와 Apple Speech 비교 · LiveTrans</title>
+<style>/*STYLE*/</style>
+</head>
+<body>
+<!--ICONS-->
+<div class="toolbar">
+  <span class="toolbar-id">LiveTrans #44</span>
+  <button type="button" class="btn" data-print>인쇄</button>
+</div>
+<header class="doc-head">
+  <h1>TinyASR와 Apple Speech 비교</h1>
+  <p class="subtitle">LiveTrans 단일 언어 파일·한일 혼용 실시간 전사 적용 판정</p>
+  <dl class="meta">
+    <div><dt>근거</dt><dd><a href="https://github.com/manuel71sj/live-trans/issues/44">LiveTrans #44</a></dd></div>
+    <div><dt>환경</dt><dd>Apple M5 · macOS 27.2.1</dd></div>
+    <div><dt>입력</dt><dd>로컬 한일 합성 음성</dd></div>
+    <div class="status"><dt>판정</dt><dd><svg class="ic" aria-hidden="true"><use href="#i-status"/></svg>Apple Speech 유지</dd></div>
+  </dl>
+  <nav class="toc" aria-labelledby="toc-t">
+    <p class="toc-title" id="toc-t">목차</p>
+    <ol>
+      <li><a href="#decision">적용 판정</a></li>
+      <li><a href="#quality">파일·혼용 품질</a></li>
+      <li><a href="#timing">지연·자원 사용</a></li>
+      <li><a href="#translation">번역 손실</a></li>
+      <li><a href="#release">iOS·배포</a></li>
+      <li><a href="#method">입력과 재현 조건</a></li>
+    </ol>
+  </nav>
+</header>
+<main>
+  <section class="sec" id="decision">
+    <h2>적용 판정</h2>
+    <p class="lead"><mark>혼용 실시간 전사는 Apple Speech를 기본으로 유지합니다.</mark> TinyASR 단일 언어 파일 전사는 다음 품질 검증에 쓸 후보입니다. 앱에 링크하거나 모델을 넣는 것은 보류합니다.</p>
+    <ul>
+      <li><b>단일 언어 파일.</b> 로컬 PoC에서 한일 모두 두 발언을 전사했습니다. 이 입력의 문자 오류율은 두 엔진이 같았습니다. 실제 회의·장시간 파일까지 검증한 결과는 아닙니다.</li>
+      <li><b>한일 혼용.</b> 발화 구간을 미리 알고도 아주 짧은 일본어 답변을 잃었고, 한 구간에 언어가 겹치거나 이어지면 라우팅이나 병합 모두 한계가 있었습니다. 병합의 1차 번역 지연도 제품에서 재지 않았습니다.</li>
+      <li><b>제품 변경 없음.</b> Apple Speech, 기존 Apple Translation, 앱의 의존성과 릴리스 경로를 바꾸지 않았습니다.</li>
+    </ul>
+  </section>
+  <section class="sec" id="quality">
+    <h2>파일·혼용 품질</h2>
+    <p><b>지표.</b> 언어별 발언을 시간순으로 이어 붙여 공백·문장부호를 제거하고 NFKC로 정규화했습니다. 문자 오류율(CER)은 언어별 편집 거리의 합을 정답 문자 수의 합으로 나눈 백분율입니다. 한자·한글 숫자와 숫자 표기는 별개로 셌습니다. 누락은 그 언어의 확정 구간이 기준 발화 길이의 25%를 넘게 덮지 못한 발화 수입니다. 나머지 부분 오인식은 CER와 결과 예시로 봅니다.</p>
+    <div class="tbl-wrap" tabindex="0" role="region" aria-labelledby="quality-caption">
+      <table>
+        <caption id="quality-caption">로컬 합성 발화 정답 대비 CER와 누락</caption>
+        <thead><tr><th scope="col">입력</th><th scope="col">경로</th><th scope="col" class="num">CER</th><th scope="col" class="num">누락 / 전체</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">일본어 단독</th><td>Apple 파일 · TinyASR 파일</td><td class="num">각 3.0%</td><td class="num">각 0 / 2</td></tr>
+          <tr><th scope="row">한국어 단독</th><td>Apple 파일 · TinyASR 파일</td><td class="num">각 6.5%</td><td class="num">각 0 / 2</td></tr>
+          <tr><th scope="row">짧은 응답 포함 교대</th><td>Apple / TinyASR 라우팅 / TinyASR 병합</td><td class="num">19.4% / 13.9% / 41.7%</td><td class="num">0 / 4 · 1 / 4 · 2 / 4</td></tr>
+          <tr><th scope="row">동시 발화</th><td>Apple / TinyASR 라우팅 / TinyASR 병합</td><td class="num">70.0% / 100.0% / 100.0%</td><td class="num">1 / 2 · 2 / 2 · 2 / 2</td></tr>
+          <tr><th scope="row">무음 없는 문장 중 전환</th><td>Apple / TinyASR 라우팅 / TinyASR 병합</td><td class="num">0.0% / 63.2% / 26.3%</td><td class="num">0 / 2 · 1 / 2 · 0 / 2</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <ul>
+      <li><b>발화 단위 라우팅.</b> 실험에서 아는 구간 경계에 실제 <code>tinylid_detect</code>와 VAD를 적용하고 선택된 언어의 파일 모드로 전사했습니다. 약 225ms 일본어 응답은 LID가 음성 없음으로 판정했습니다. 동시 발화 구간은 일본어로 선택했지만 파일 결과가 비었습니다. 문장 안 전환은 한 언어로만 라우팅돼 한국어가 빠졌습니다. 실제 회의에서 경계를 찾는 정확도는 이 수치에 포함되지 않습니다.</li>
+      <li><b>이중 모델 병합과 중복.</b> 한일 모델을 같은 입력에서 각각 실행한 뒤, 각 확정 결과의 오디오 구간을 TinyLID로 판정해 모델 언어와 맞을 때만 시간순으로 남겼습니다. 교대 입력에서 같은 일본어 예산 발화를 한국어 모델도 <q lang="ko">요산의사료를목요일까지확인합니다</q>로 중복 출력했고 병합으로 이 중복 한 건은 제거했습니다. 문장 안 전환에서는 양쪽을 남겼지만 일본어 쪽에서 뒤 구절의 잘못된 해석이 추가됐습니다. 두 사람이 동시에 말한 입력은 신뢰할 만한 결과를 얻지 못했습니다. 발화 수에 맞춰 분리됐다는 뜻은 아닙니다.</li>
+      <li><b>고정 언어 한 개로 들은 혼용.</b> 교대 입력에서 일본어 모델만 쓰면 CER 52.8%, 한국어 모델만 쓰면 88.9%였습니다. 자동 전환을 제공하는 방식이 아닙니다.</li>
+    </ul>
+  </section>
+  <section class="sec" id="timing">
+    <h2>지연·자원 사용</h2>
+    <aside class="note note-caution"><b>실험 시간축.</b> 첫 자막은 비어 있지 않은 중간 결과, 확정은 엔진의 첫 최종 전사입니다. 앱의 문단 마감과 같지 않습니다.</aside>
+    <p>Apple은 분석기 준비 직후부터, TinyASR는 독립 프로세스 실행부터의 경과 시간입니다. 양쪽 모두 200ms 단위의 같은 PCM으로 실시간 속도를 맞췄지만 초기화와 배치 방식은 다릅니다. 병합은 같은 PCM에서 얻은 두 출력을 사후 비교했으므로 병렬 배포에서의 지연·메모리 수치로 합산하지 않습니다.</p>
+    <div class="tbl-wrap" tabindex="0" role="region" aria-labelledby="timing-caption">
+      <table>
+        <caption id="timing-caption">단일 파일과 스트림의 대표 관찰값</caption>
+        <thead><tr><th scope="col">입력</th><th scope="col">엔진</th><th scope="col" class="num">첫 자막 (초)</th><th scope="col" class="num">첫 확정 (초)</th><th scope="col" class="num">파일 모드 전체 (초)</th><th scope="col" class="num">스트림 최대 RSS (MiB)</th><th scope="col" class="num">스트림 CPU (초)</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">일본어</th><td>Apple Speech</td><td class="num">8.38</td><td class="num">8.73</td><td class="num">0.25</td><td class="num">18.8</td><td class="num">0.06</td></tr>
+          <tr><th scope="row">일본어</th><td>TinyASR</td><td class="num">0.67</td><td class="num">8.41</td><td class="num">0.48</td><td class="num">165.1</td><td class="num">3.17</td></tr>
+          <tr><th scope="row">한국어</th><td>Apple Speech</td><td class="num">7.06</td><td class="num">7.18</td><td class="num">0.16</td><td class="num">18.6</td><td class="num">0.04</td></tr>
+          <tr><th scope="row">한국어</th><td>TinyASR</td><td class="num">0.86</td><td class="num">5.15</td><td class="num">0.35</td><td class="num">110.8</td><td class="num">2.66</td></tr>
+          <tr><th scope="row">교대</th><td>Apple Speech 두 언어</td><td class="num">10.01</td><td class="num">10.06</td><td class="num">—</td><td class="num">19.1</td><td class="num">0.07</td></tr>
+          <tr><th scope="row">교대</th><td>TinyASR 일본어</td><td class="num">0.64</td><td class="num">10.47</td><td class="num">—</td><td class="num">223.5</td><td class="num">4.40</td></tr>
+          <tr><th scope="row">교대</th><td>TinyASR 한국어</td><td class="num">0.65</td><td class="num">4.70</td><td class="num">—</td><td class="num">173.2</td><td class="num">4.01</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><b>첫 자막이 빨라도 번역은 먼저 나오지 않을 수 있습니다.</b> 예를 들어 일본어 입력 끝은 7.88초이고, 첫 확정은 Apple 8.73초·TinyASR 8.41초였습니다. 이 짧은 입력을 중지 후 한 문단으로 보낸다고 가정하면 확정 뒤 Apple Translation은 각각 0.70초·0.67초였습니다. 제품의 실제 문단 마감·UI·후보정까지 재현한 값은 아닙니다. 특히 두 엔진의 첫 자막 수치를 LiveTrans의 UI 속도로 일반화하지 않습니다.</p>
+    <p><b>전력은 미측정입니다.</b> CPU와 RSS는 <code>/usr/bin/time -l</code>이 측정한 실행 프로세스만의 값으로, Apple 시스템 서비스의 메모리·CPU와 전력은 포함하지 않습니다. Mac이 AC에 연결돼 있었고 <code>powermetrics</code>는 관리자 권한을 요구했습니다. CPU 시간을 전력으로 환산하지 않았습니다.</p>
+  </section>
+  <section class="sec" id="translation">
+    <h2>번역 손실</h2>
+    <p>확정 일본어에 설치된 Apple Translation의 동일한 일본어→한국어 경로를 적용했습니다. 한국어 발언은 LiveTrans의 동일 언어 처리와 같이 그대로 비교했습니다. 외부 후보정 모델을 호출하지 않았습니다.</p>
+    <div class="tbl-wrap" tabindex="0" role="region" aria-labelledby="translation-caption">
+      <table>
+        <caption id="translation-caption">번역에 드러난 원전사 손실</caption>
+        <thead><tr><th scope="col">입력</th><th scope="col">검증한 의미</th><th scope="col">관찰</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">일본어 단독</th><td>내일 오후 3시 회의, 목요일까지 예산 자료 확인</td><td>두 엔진 모두 보존했습니다.</td></tr>
+          <tr><th scope="row">짧은 교대</th><td>일본어 응답과 목요일 확인, 한국어의 2층 작은 방</td><td>Apple에 불필요한 ‘정말’이 붙고 ‘작은 방’이 빠졌습니다. TinyASR 라우팅은 일본어 응답을 잃고, 병합은 한국어 장소 발언도 잃었습니다.</td></tr>
+          <tr><th scope="row">동시 발화</th><td>목요일 자료 확인, 2층 작은 방</td><td>Apple은 예산 발언을 잃고 한국어 ‘방’을 ‘탕’으로 남겼습니다. TinyASR 일본어 단독의 후보는 ‘예산 20일에 난장합니다’로 번역됐으며 라우팅·병합은 확정 텍스트가 없었습니다.</td></tr>
+          <tr><th scope="row">문장 중 전환</th><td>예산은 다음 주 다시 이야기</td><td>Apple은 양 구절을 보존했습니다. TinyASR 병합은 한국어 구절을 보존했지만, 일본어 쪽에서 ‘말할 수 없는 어둠’이라는 의미를 더했습니다. 라우팅은 한국어를 잃었습니다.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+  <section class="sec" id="release">
+    <h2>iOS·배포 조건</h2>
+    <ul>
+      <li><b>iOS 실측 없음.</b> macOS arm64 실행 결과를 iOS 결과로 보지 않습니다. iOS SDK 대상 정적 라이브러리, 실기기 메모리·배터리, 앱 번들·모델 배포를 별도로 검증해야 합니다.</li>
+      <li><b>런타임·모델 둘 다 GPL.</b> 고정 런타임의 <code>Cargo.toml</code>은 <code>GPL-3.0-or-later</code>이고 모델 카드는 양자화 모델과 체크포인트에도 GPL v3 이상을 명시합니다. 로컬 파일 PoC를 실행하는 것과 제품을 배포하는 것은 다릅니다. 결합 배포 시 라이선스 고지, 결합물에 적용되는 조건, 대응 소스 제공 방식, 해당 시 설치 정보와 추가 제한을 검토해야 합니다. 무료 또는 상업 배포를 가르는 면제는 아닙니다.</li>
+      <li><b>서명은 라이선스를 대신하지 않습니다.</b> 현재 macOS는 ad-hoc 앱 빌드와 Sparkle 업데이트 ZIP 서명을 사용합니다. 외부 macOS 배포를 위한 Developer ID·공증 여부와 iOS의 자동 서명·배포 프로비저닝 및 App Store 조건은 각각 검토 대상입니다. GPL 준수 또는 App Store 배포 가능 판정을 내린 것이 아닙니다.</li>
+    </ul>
+    <p><b>공식 근거.</b> <a href="https://www.gnu.org/licenses/gpl-3.0.html#section5">GPL v3 §§5–6</a>, <a href="https://huggingface.co/TelegramMessenger/TinyASR/blob/7a22af6ecb5b28aab96afb92be6b528b079a4d7d/README.md#license">TinyASR 모델 카드의 라이선스</a>, <a href="https://github.com/dkaraush/tinyasr/blob/39021c5372df3d311c9968583c60331e03ab097b/Cargo.toml">TinyASR 런타임 매니페스트</a>, <a href="https://developer.apple.com/help/account/certificates/certificates-overview/">Apple 배포 서명 안내</a>.</p>
+  </section>
+  <section class="sec" id="method">
+    <h2>입력과 재현 조건</h2>
+    <figure>
+      <svg class="chart" viewBox="0 0 880 140" role="img" aria-label="같은 PCM을 두 전사기로 입력한 뒤 확정 원문을 같은 번역기로 비교합니다.">
+        <rect class="fr" x="12" y="50" width="185" height="40" rx="6"/>
+        <text x="104" y="75" text-anchor="middle" class="bd">동일한 16kHz PCM</text>
+        <path class="ln" d="M197 70 H218 V36 H244 M218 70 V104 H244"/>
+        <path class="ah" d="M244 31 L252 36 L244 41 Z M244 99 L252 104 L244 109 Z"/>
+        <rect class="fr" x="252" y="16" width="210" height="40" rx="6"/>
+        <text x="357" y="41" text-anchor="middle">Apple SpeechAnalyzer</text>
+        <rect class="fr" x="252" y="84" width="210" height="40" rx="6"/>
+        <text x="357" y="109" text-anchor="middle">기존 TinyASR C PoC</text>
+        <path class="ln" d="M462 36 H508 V104 H462 M508 70 H539"/>
+        <path class="ah" d="M539 65 L547 70 L539 75 Z"/>
+        <rect class="fr" x="547" y="50" width="320" height="40" rx="6"/>
+        <text x="707" y="75" text-anchor="middle" class="bd">확정 원문 비교 · 동일한 Apple Translation</text>
+      </svg>
+      <figcaption>
+        <p>녹음 입력이나 모델 변경 없이 독립 프로세스에서 전사·번역을 비교했습니다.</p>
+        <button type="button" class="btn" data-zoom>도식 확대</button>
+      </figcaption>
+    </figure>
+    <p>이전 기획의 <code>scripts/tinyasr-poc.c</code>를 변경하지 않았습니다. 런타임 <code>39021c5372df3d311c9968583c60331e03ab097b</code>와 모델 <code>7a22af6ecb5b28aab96afb92be6b528b079a4d7d</code>를 고정했습니다. Apple 비교기는 <code>SpeechAnalyzer</code>와 <code>SpeechTranscriber</code>의 중간·확정 결과를 읽었으며, 혼용에서는 LiveTrans와 같이 한글 포함과 신뢰도·겹침 기준으로 최종 결과를 골랐습니다. 실제 애플리케이션의 후보정이나 실사용 발언은 포함하지 않았습니다.</p>
+    <div class="tbl-wrap" tabindex="0" role="region" aria-labelledby="samples-caption">
+      <table>
+        <caption id="samples-caption">합성 음성 정답과 시작 오프셋 (초)</caption>
+        <thead><tr><th scope="col">입력</th><th scope="col">발언과 시작 위치</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">일본어 단독</th><td>0.25 <span lang="ja">会議は明日の午後三時に始まります。</span> / 3.70 <span lang="ja">予算の資料を木曜日までに確認します。</span></td></tr>
+          <tr><th scope="row">한국어 단독</th><td>0.25 회의 자료는 내일 오후 세 시까지 보내 주세요. / 3.70 회의 장소는 이 층 작은 방입니다.</td></tr>
+          <tr><th scope="row">교대</th><td>0.25 <span lang="ja">はい。</span> / 1.65 네, 맞아요. / 3.10 예산 자료 일본어 / 6.65 회의 장소 한국어</td></tr>
+          <tr><th scope="row">동시 발화</th><td>0.25 예산 자료 일본어 + 0.75 회의 장소 한국어</td></tr>
+          <tr><th scope="row">문장 중 전환</th><td>0.25 <span lang="ja">予算については、</span> / 1.44 다음 주에 다시 이야기합니다.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>macOS <code>say</code>의 Kyoko·Yuna, 속도 175, 16kHz 모노 Float32 PCM을 사용했습니다. 발화 앞뒤의 합성 공백을 잘라 시점을 맞췄고 끝에 1초 무음을 추가했습니다. 파일 모드는 가능한 속도로, 스트림은 200ms씩 실제 속도로 공급했습니다. 위 표의 값은 이 입력을 한 번씩 측정한 결과입니다. 배경 잡음·실제 인명·긴 회의·iOS·권한 거부·제품 전체 지연은 포함하지 않습니다.</p>
+  </section>
+</main>
+<footer class="doc-foot">LiveTrans #44 · 합성 입력 실측 및 배포 조건 확인</footer>
+<dialog class="dlg" id="dlg" aria-labelledby="dlg-t">
+  <div class="dlg-head">
+    <p class="dlg-title" id="dlg-t"></p>
+    <form method="dialog"><button type="submit" class="btn">닫기</button></form>
+  </div>
+  <div class="dlg-body"></div>
+</dialog>
+<script>/*SCRIPT*/</script>
+</body>
+</html>
