@@ -19,6 +19,9 @@ struct ContentView: View {
     @State private var downloadSource: Locale.Language?
     @State private var downloadConfiguration: TranslationSession.Configuration?
     @State private var scrollPosition = ScrollPosition(idType: UUID.self, edge: .bottom)
+    @State private var showsMeetingSearch = false
+    @State private var searchDestination: UUID?
+    @State private var selectedBlock: UUID?
     /// 폭이 stackedBelowWidth보다 좁으면 원문 위·번역 아래로 쌓는다.
     @State private var isNarrow = false
     #if os(iOS)
@@ -37,7 +40,6 @@ struct ContentView: View {
     @State private var captureAction: Task<Void, Never>?
     @State private var floatingPanel: NSPanel?
     @State private var floatingOwner = NSView()
-    @State private var selectedBlock: UUID?
     #endif
 
     /// 스크롤 추적용: 내용 높이와, 그 시점에 맨 아래를 보고 있었는지
@@ -101,6 +103,13 @@ struct ContentView: View {
                 }
                 #endif
                 Button {
+                    showsMeetingSearch = true
+                } label: {
+                    Label("현재 회의 검색", systemImage: "magnifyingglass")
+                        .labelStyle(.iconOnly)
+                }
+                .keyboardShortcut("f")
+                Button {
                     #if os(macOS)
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(allSourceText, forType: .string)
@@ -137,6 +146,17 @@ struct ContentView: View {
             }
         }
         .toolbar(removing: .title)
+        .sheet(isPresented: $showsMeetingSearch, onDismiss: revealSearchDestination) {
+            MeetingSearchView(model: model) { id in
+                searchDestination = id
+                showsMeetingSearch = false
+            }
+            .id(model.sessionID)
+        }
+        .onChange(of: model.sessionID) {
+            selectedBlock = nil
+            searchDestination = nil
+        }
         #if os(iOS)
         .sheet(isPresented: $showsSettings) {
             NavigationStack {
@@ -338,9 +358,7 @@ struct ContentView: View {
                             // 보정본이 오면 호박색이 블루로 바뀌는 것을 보여 준다.
                             .animation(.easeOut(duration: 0.6), value: block.stage)
                     )
-                    #if os(macOS)
                     .background(Palette.primary.opacity(selectedBlock == block.id ? 0.10 : 0))
-                    #endif
                     .id(block.id)
                 }
                 if showsLiveRow {
@@ -364,6 +382,13 @@ struct ContentView: View {
                 scrollPosition.scrollTo(edge: .bottom)
             }
         }
+    }
+
+    private func revealSearchDestination() {
+        guard let id = searchDestination else { return }
+        searchDestination = nil
+        selectedBlock = id
+        scrollPosition.scrollTo(id: id, anchor: .top)
     }
 
     /// 설정의 본문 글꼴·크기. 번역은 원문보다 한 단계(2pt) 크다.
