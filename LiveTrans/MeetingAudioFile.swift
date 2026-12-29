@@ -22,8 +22,7 @@ nonisolated enum MeetingAudioFile {
         let audio: AVAudioFile
         let signature: SHA256.Digest
         do {
-            audio = try AVAudioFile(forReading: url)
-            guard audio.length > 0 else { throw ImportError.unreadable }
+            audio = try openAudio(url)
             signature = try digest(of: url)
         } catch {
             try Task.checkCancellation()
@@ -35,21 +34,45 @@ nonisolated enum MeetingAudioFile {
             try Task.checkCancellation()
             guard !duplicate else { throw ImportError.duplicate }
 
-            let transcriber = SpeechTranscriber(locale: locale, preset: .transcription)
-            if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
-                try Task.checkCancellation()
-                try await request.downloadAndInstall()
-            }
-            try Task.checkCancellation()
-            let paragraphs = try await transcribe(audio, with: transcriber)
-            try Task.checkCancellation()
-            guard !paragraphs.isEmpty else { throw ImportError.noSpeech }
-            return File(paragraphs: paragraphs, signature: signature)
+            return File(paragraphs: try await analyze(audio, locale: locale), signature: signature)
         } catch {
             // 분석기가 자체 오류로 취소를 알리더라도 호출자에게는 취소로 전달한다.
             try Task.checkCancellation()
             throw error
         }
+    }
+
+    /// 내부 녹음 저장소의 CAF만 사용한다. 파일 가져오기 중복 검사나 외부 번역 보정은 거치지 않는다.
+    @concurrent
+    static func retranscribeRetained(_ url: URL, locale: Locale) async throws -> [SessionModel.ImportedParagraph] {
+        try Task.checkCancellation()
+        guard url.isFileURL, url.pathExtension == "caf", FileManager.default.fileExists(atPath: url.path) else {
+            throw MeetingRetranscription.RevisionError.missingAudio
+        }
+        do {
+            return try await analyze(openAudio(url), locale: locale)
+        } catch {
+            try Task.checkCancellation()
+            throw error
+        }
+    }
+
+    private static func openAudio(_ url: URL) throws -> AVAudioFile {
+        guard let audio = try? AVAudioFile(forReading: url), audio.length > 0 else { throw ImportError.unreadable }
+        return audio
+    }
+
+    private static func analyze(_ audio: AVAudioFile, locale: Locale) async throws -> [SessionModel.ImportedParagraph] {
+        let transcriber = SpeechTranscriber(locale: locale, preset: .transcription)
+        if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+            try Task.checkCancellation()
+            try await request.downloadAndInstall()
+        }
+        try Task.checkCancellation()
+        let paragraphs = try await transcribe(audio, with: transcriber)
+        try Task.checkCancellation()
+        guard !paragraphs.isEmpty else { throw ImportError.noSpeech }
+        return paragraphs
     }
 
     /// 디코딩된 음성이 아니라 컨테이너와 메타데이터까지 포함한 원본 바이트를 비교한다.

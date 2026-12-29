@@ -163,10 +163,29 @@ actor MeetingHistoryStore {
     }
 
     func applyAmendment(_ proposal: MeetingHistoryAmendment.Proposal) throws -> SavedMeeting {
+        try applyAmendments(CollectionOfOne(proposal), meetingID: proposal.base.entry.id)
+    }
+
+    func applyRetranscription(_ draft: MeetingRetranscription.Draft, selected: Set<UUID>) throws -> SavedMeeting {
+        let proposals = draft.changes.compactMap { selected.contains($0.id) ? $0.proposal : nil }
+        guard !proposals.isEmpty, proposals.count == selected.count else {
+            throw MeetingRetranscription.RevisionError.emptySelection
+        }
+        return try applyAmendments(proposals, meetingID: draft.entryID, sessionID: draft.sessionID)
+    }
+
+    private func applyAmendments(_ proposals: some Collection<MeetingHistoryAmendment.Proposal>, meetingID id: UUID,
+                                 sessionID: UUID? = nil) throws -> SavedMeeting {
         try withArchive(writing: true) { db, version in
-            let id = proposal.base.entry.id
-            guard var meeting = try db.load(id) else { throw MeetingHistoryAmendment.AmendmentError.missingTarget }
-            let location = try meeting.snapshot.apply(proposal)
+            guard var meeting = try db.load(id), sessionID == nil || meeting.snapshot.sessionID == sessionID else {
+                throw MeetingHistoryAmendment.AmendmentError.missingTarget
+            }
+            for proposal in proposals {
+                try Task.checkCancellation()
+                guard proposal.base.entry.id == id else { throw MeetingHistoryAmendment.AmendmentError.missingTarget }
+                let location = try meeting.snapshot.apply(proposal)
+                if version == 2 { try db.index(meeting, replacing: location) }
+            }
             let payload = try JSONEncoder().encode(meeting.snapshot)
             try payload.withUnsafeBytes { bytes in
                 try db.withStatement("UPDATE meetings SET snapshot = ? WHERE id = ?") { statement in
@@ -175,7 +194,7 @@ actor MeetingHistoryStore {
                     try db.changeOne(statement)
                 }
             }
-            if version == 2 { try db.index(meeting, replacing: location) }
+            try Task.checkCancellation()
             return meeting
         }
     }

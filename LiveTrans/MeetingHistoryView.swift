@@ -496,6 +496,7 @@ struct ArchivedMeetingView: View {
     @State private var amended = false
     @State private var recording: MeetingRecordingEntry?
     @State private var recordingTime: Double?
+    @State private var retranscribing: SavedMeeting?
 
     private enum Archive { case loading, loaded(SavedMeeting), failed(String) }
 
@@ -523,7 +524,7 @@ struct ArchivedMeetingView: View {
             case .loaded(let meeting):
                 let targetParagraph = amended ? nil : paragraphDestination
                 ArchivedMeetingContent(meeting: meeting, paragraphDestination: targetParagraph, recording: recording,
-                                       playRecording: { recordingTime = $0 }) { target, text in
+                                       playRecording: { recordingTime = $0 }, retranscribe: { retranscribing = meeting }) { target, text in
                     amendment = MeetingHistoryAmendment.Source(entry: meeting.entry, target: target, text: text)
                 }
             case .failed(let message):
@@ -553,6 +554,15 @@ struct ArchivedMeetingView: View {
                onDismiss: { Task { await loadRecording() } }) {
             if let recording, let recordingTime {
                 MeetingRecordingPlayerView(recordingID: recording.id, startAt: recordingTime)
+            }
+        }
+        .sheet(isPresented: Binding(get: { retranscribing != nil }, set: { if !$0 { retranscribing = nil } })) {
+            if let retranscribing {
+                MeetingRetranscriptionView(meeting: retranscribing) { updated in
+                    archive = .loaded(updated)
+                    amended = true
+                    onAmendmentApplied()
+                }
             }
         }
         .task { await load() }
@@ -587,6 +597,7 @@ private struct ArchivedMeetingContent: View {
     let paragraphDestination: ArchivedMeetingView.ParagraphDestination?
     let recording: MeetingRecordingEntry?
     let playRecording: (Double) -> Void
+    let retranscribe: () -> Void
     let requestAmendment: (MeetingHistoryAmendment.Target, String) -> Void
 
     var body: some View {
@@ -606,6 +617,10 @@ private struct ArchivedMeetingContent: View {
                     if let recording, !MeetingRecordingPlayback.shared.isUnavailable(recording.id) {
                         Button("보관된 녹음 재생", systemImage: "play.circle") { playRecording(0) }
                             .buttonStyle(.borderless)
+                        if recording.duration > 0 {
+                            Button("녹음 다시 전사", systemImage: "waveform") { retranscribe() }
+                                .buttonStyle(.borderless)
+                        }
                     }
                 }
                 Section("전사") {

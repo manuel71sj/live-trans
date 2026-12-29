@@ -28,6 +28,7 @@ actor MeetingRecordingStore {
     private let manifestName = "manifest.json"
     private var needsRecovery = true
     private var finished: [UUID: (Pending, MeetingRecordingEntry)] = [:]
+    private var adoptingTranscripts: Set<UUID> = []
 
     init(directory: URL) {
         self.directory = directory
@@ -167,7 +168,18 @@ actor MeetingRecordingStore {
         }
     }
 
+    func applyRetranscription(_ draft: MeetingRetranscription.Draft, selected: Set<UUID>,
+                              archive: MeetingHistoryStore = .local) async throws -> SavedMeeting {
+        try Task.checkCancellation()
+        let id = draft.sessionID
+        guard try audioURL(id: id) != nil else { throw MeetingRetranscription.RevisionError.missingAudio }
+        guard adoptingTranscripts.insert(id).inserted else { throw StoreError.adoptionInProgress }
+        defer { adoptingTranscripts.remove(id) }
+        return try await archive.applyRetranscription(draft, selected: selected)
+    }
+
     func delete(id: UUID) throws {
+        guard !adoptingTranscripts.contains(id) else { throw StoreError.adoptionInProgress }
         guard let audio = try audioURL(id: id) else { return }
         // 실제 음성을 먼저 삭제한다. 메타데이터 정리에 실패해도 재생 가능한 파일은 남지 않는다.
         try FileManager.default.removeItem(at: audio)
@@ -199,12 +211,13 @@ actor MeetingRecordingStore {
     }
 
     private enum StoreError: LocalizedError {
-        case alreadySaved, invalidRecording
+        case alreadySaved, invalidRecording, adoptionInProgress
 
         var errorDescription: String? {
             switch self {
             case .alreadySaved: "이미 저장된 녹음입니다."
             case .invalidRecording: "녹음 파일이 비어 있거나 손상되었습니다."
+            case .adoptionInProgress: "이 녹음의 전사 변경을 반영하는 중입니다. 작업이 끝난 뒤 다시 시도해 주세요."
             }
         }
     }
