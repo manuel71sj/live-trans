@@ -18,7 +18,7 @@ struct ContentView: View {
     /// 설치가 필요한 언어쌍의 원문 언어
     @State private var downloadSource: Locale.Language?
     @State private var downloadConfiguration: TranslationSession.Configuration?
-    @State private var scrollPosition = ScrollPosition(edge: .bottom)
+    @State private var scrollPosition = ScrollPosition(idType: UUID.self, edge: .bottom)
     /// 폭이 stackedBelowWidth보다 좁으면 원문 위·번역 아래로 쌓는다.
     @State private var isNarrow = false
     #if os(iOS)
@@ -35,6 +35,9 @@ struct ContentView: View {
     @State private var nextInput: AudioInputDevice?
     @State private var inputSwitchTask: Task<Void, Never>?
     @State private var captureAction: Task<Void, Never>?
+    @State private var floatingPanel: NSPanel?
+    @State private var floatingOwner = NSView()
+    @State private var selectedBlock: UUID?
     #endif
 
     /// 스크롤 추적용: 내용 높이와, 그 시점에 맨 아래를 보고 있었는지
@@ -70,6 +73,7 @@ struct ContentView: View {
         .onGeometryChange(for: Bool.self) { $0.size.width < Self.stackedBelowWidth } action: { isNarrow = $0 }
         #if os(macOS)
         .frame(minWidth: 760, minHeight: 420)
+        .background(FloatingWindowAnchor(view: floatingOwner))
         #endif
         .toolbar {
             #if os(macOS)
@@ -92,6 +96,9 @@ struct ContentView: View {
                     isEnabled: !model.isBusy && !model.isRunning,
                     select: { selectedApp = $0 }
                 )
+                Button(action: showFloatingTranslation) {
+                    Label("플로팅 번역", systemImage: "macwindow.on.rectangle")
+                }
                 #endif
                 Button {
                     #if os(macOS)
@@ -164,6 +171,8 @@ struct ContentView: View {
         }
         #if os(macOS)
         .onDisappear {
+            floatingPanel?.close()
+            floatingPanel = nil
             let action = captureAction
             let switching = inputSwitchTask
             action?.cancel()
@@ -329,11 +338,16 @@ struct ContentView: View {
                             // 보정본이 오면 호박색이 블루로 바뀌는 것을 보여 준다.
                             .animation(.easeOut(duration: 0.6), value: block.stage)
                     )
+                    #if os(macOS)
+                    .background(Palette.primary.opacity(selectedBlock == block.id ? 0.10 : 0))
+                    #endif
+                    .id(block.id)
                 }
                 if showsLiveRow {
                     liveRow
                 }
             }
+            .scrollTargetLayout()
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -429,6 +443,37 @@ struct ContentView: View {
     }
 
     #if os(macOS)
+    private func showFloatingTranslation() {
+        if let floatingPanel {
+            floatingPanel.makeKeyAndOrderFront(nil)
+            return
+        }
+        guard let mainWindow = floatingOwner.window else { return }
+        let panel = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 360, height: 250),
+            styleMask: [.titled, .closable, .resizable, .utilityWindow],
+            backing: .buffered, defer: false
+        )
+        panel.title = "플로팅 번역"
+        panel.minSize = NSSize(width: 260, height: 140)
+        panel.level = .floating
+        panel.hidesOnDeactivate = false
+        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        panel.setFrameTopLeftPoint(NSPoint(x: mainWindow.frame.maxX - panel.frame.width, y: mainWindow.frame.maxY))
+        let scroll = $scrollPosition
+        let selection = $selectedBlock
+        panel.contentView = NSHostingView(rootView: FloatingTranslationView(model: model) { [weak mainWindow, weak panel] id in
+            guard let mainWindow else { return }
+            panel?.orderOut(nil)
+            NSApp.activate()
+            mainWindow.makeKeyAndOrderFront(nil)
+            selection.wrappedValue = id
+            scroll.wrappedValue.scrollTo(id: id, anchor: .top)
+        })
+        floatingPanel = panel
+        panel.makeKeyAndOrderFront(nil)
+    }
+
     /// 듣는 중에는 시작할 때 연 장치, 멈춰 있을 때는 다음 시작에 쓸 장치.
     private var currentInput: AudioInputDevice? {
         model.isRunning ? runningInput : nextInput

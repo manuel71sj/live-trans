@@ -43,6 +43,19 @@ final class Transcriber {
             try await request.downloadAndInstall()
         }
 
+        let microphone: AVAudioEngine?
+        if case .microphone(let device) = source {
+            // macOS HAL 입력 장치는 분석기 시작 전에 연결해야 기존 장치의 형식이 남지 않는다.
+            let engine = AVAudioEngine()
+            #if os(macOS)
+            if let device {
+                try Self.setDevice(device, of: engine.inputNode)
+            }
+            #endif
+            microphone = engine
+        } else {
+            microphone = nil
+        }
         let converter = try await AnalyzerInputConverter.converter(compatibleWith: modules)
         let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream()
         let analyzer = SpeechAnalyzer(modules: modules)
@@ -51,8 +64,8 @@ final class Transcriber {
             try await analyzer.start(inputSequence: stream)
             try Task.checkCancellation()
             switch source {
-            case .microphone(let device):
-                try startMicrophone(device, converter: converter, continuation: continuation)
+            case .microphone:
+                try startMicrophone(microphone!, converter: converter, continuation: continuation)
             #if os(macOS)
             case .app(let target):
                 let capture = AppAudioCapture(target: target)
@@ -76,7 +89,6 @@ final class Transcriber {
         if let engine {
             engine.inputNode.removeTap(onBus: 0)
             engine.stop()
-            self.engine = nil
             #if os(iOS)
             // 세션을 돌려주지 않으면 시작할 때 멈춘 다른 앱의 소리가 중지한 뒤에도 돌아오지 않는다.
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -90,7 +102,10 @@ final class Transcriber {
         let continuation = self.continuation
         let analyzer = self.analyzer
         self.continuation = nil
-        self.analyzer = nil
+        defer {
+            self.engine = nil
+            self.analyzer = nil
+        }
         do {
             #if os(macOS)
             try appAudio?.input.flush()
@@ -105,17 +120,11 @@ final class Transcriber {
     }
 
     private func startMicrophone(
-        _ device: InputDeviceID?,
+        _ engine: AVAudioEngine,
         converter: AnalyzerInputConverter,
         continuation: AsyncStream<AnalyzerInput>.Continuation
     ) throws {
-        // 시작마다 엔진을 새로 만들어, 이전에 지정한 장치가 남지 않고 기본 장치로 돌아가게 한다.
-        let engine = AVAudioEngine()
-        #if os(macOS)
-        if let device {
-            try Self.setDevice(device, of: engine.inputNode)
-        }
-        #elseif os(iOS)
+        #if os(iOS)
         // 세션을 켜기 전에 inputNode를 건드리면 입력 형식이 무효(0 Hz)가 된다.
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.record)
