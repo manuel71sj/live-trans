@@ -36,7 +36,7 @@ private func normalizedSearchText(_ text: String) -> String {
 
 struct SavedMeeting: Sendable {
     let entry: MeetingHistoryEntry
-    let snapshot: MeetingHistorySnapshot
+    var snapshot: MeetingHistorySnapshot
 }
 
 actor MeetingHistoryStore {
@@ -129,11 +129,54 @@ actor MeetingHistoryStore {
 
     func load(_ id: UUID) throws -> SavedMeeting {
         try withArchive { db, _ in
-            try db.withStatement("SELECT id, title, saved_at, snapshot FROM meetings WHERE id = ?") { statement in
-                try db.bind(id.uuidString, at: 1, to: statement)
-                guard try db.next(statement) else { throw HistoryError.notFound }
-                return try db.savedMeeting(statement)
+            guard let meeting = try db.load(id) else { throw HistoryError.notFound }
+            return meeting
+        }
+    }
+
+    /// 읽기 트랜잭션 하나에서 명시적으로 선택된 보관본만 과거순으로 반환한다.
+    func loadSelected(_ ids: Set<UUID>) throws -> [SavedMeeting] {
+        guard !ids.isEmpty else { return [] }
+        return try withArchive { db, _ in
+            try db.withStatement(HistoryDatabase.selectMeeting) { statement in
+                var meetings: [SavedMeeting] = []
+                meetings.reserveCapacity(ids.count)
+                for id in ids {
+                    try Task.checkCancellation()
+                    if let meeting = try db.load(id, using: statement) { meetings.append(meeting) }
+                    try db.check(sqlite3_reset(statement))
+                }
+                meetings.sort {
+                    if $0.entry.savedAt != $1.entry.savedAt { return $0.entry.savedAt < $1.entry.savedAt }
+                    return $0.entry.id.uuidString < $1.entry.id.uuidString
+                }
+                return meetings
             }
+        }
+    }
+
+    func amendmentSource(meetingID: UUID, target: MeetingHistoryAmendment.Target) throws -> MeetingHistoryAmendment.Source {
+        try withArchive { db, _ in
+            guard let meeting = try db.load(meetingID) else { throw MeetingHistoryAmendment.AmendmentError.missingTarget }
+            return try .init(entry: meeting.entry, target: target, text: meeting.snapshot.locate(target).text)
+        }
+    }
+
+    func applyAmendment(_ proposal: MeetingHistoryAmendment.Proposal) throws -> SavedMeeting {
+        try withArchive(writing: true) { db, version in
+            let id = proposal.base.entry.id
+            guard var meeting = try db.load(id) else { throw MeetingHistoryAmendment.AmendmentError.missingTarget }
+            let location = try meeting.snapshot.apply(proposal)
+            let payload = try JSONEncoder().encode(meeting.snapshot)
+            try payload.withUnsafeBytes { bytes in
+                try db.withStatement("UPDATE meetings SET snapshot = ? WHERE id = ?") { statement in
+                    try db.check(sqlite3_bind_blob64(statement, 1, bytes.baseAddress, UInt64(bytes.count), nil))
+                    try db.bind(id.uuidString, at: 2, to: statement)
+                    try db.changeOne(statement)
+                }
+            }
+            if version == 2 { try db.index(meeting, replacing: location) }
+            return meeting
         }
     }
 
@@ -194,6 +237,17 @@ actor MeetingHistoryStore {
 
 private struct HistoryDatabase {
     let handle: OpaquePointer
+    static let selectMeeting = "SELECT id, title, saved_at, snapshot FROM meetings WHERE id = ?"
+
+    func load(_ id: UUID) throws -> SavedMeeting? {
+        try withStatement(Self.selectMeeting) { try load(id, using: $0) }
+    }
+
+    func load(_ id: UUID, using statement: OpaquePointer) throws -> SavedMeeting? {
+        try bind(id.uuidString, at: 1, to: statement)
+        guard try next(statement) else { return nil }
+        return try savedMeeting(statement)
+    }
 
     // 원본 기록은 검색 색인의 이전이나 재생성이 실패해도 v1에서 계속 열 수 있다.
     func prepareArchive() throws -> Int64 {
@@ -262,7 +316,25 @@ private struct HistoryDatabase {
         if version != 2 { try execute("PRAGMA user_version = 2") }
     }
 
-    func index(_ meeting: SavedMeeting) throws {
+    func index(_ meeting: SavedMeeting, replacing location: MeetingHistorySnapshot.AmendmentLocation? = nil) throws {
+        if let location {
+            let predicate: String
+            let paragraphID: UUID?
+            switch location {
+            case .paragraph(let index):
+                predicate = "field IN ('source', 'translation') AND paragraph_id = ?"
+                paragraphID = meeting.snapshot.paragraphs[index].id
+            case .minutes:
+                // v2 회의록 색인은 항목 ID 없이 담당자·기한도 포함하므로 이 보관본의 회의록만 교체한다.
+                predicate = "field = 'minutes'"
+                paragraphID = nil
+            }
+            try withStatement("DELETE FROM history_search_rows WHERE meeting_id = ? AND \(predicate)") { statement in
+                try bind(meeting.entry.id.uuidString, at: 1, to: statement)
+                if let paragraphID { try bind(paragraphID.uuidString, at: 2, to: statement) }
+                _ = try next(statement)
+            }
+        }
         try withStatement("INSERT INTO history_search_rows(meeting_id, field, paragraph_id, display, normalized) VALUES (?, ?, ?, ?, ?)") { statement in
             // sqlite3_reset retains the bindings, so the meeting key is bound just once for this copy.
             try bind(meeting.entry.id.uuidString, at: 1, to: statement)
@@ -281,12 +353,22 @@ private struct HistoryDatabase {
                 try check(sqlite3_reset(statement))
             }
 
-            try insert(.title, meeting.entry.title)
-            for paragraph in meeting.snapshot.paragraphs {
-                try insert(.source, paragraph.edited ?? paragraph.corrected ?? paragraph.source, paragraphID: paragraph.id)
+            func insertParagraph(_ paragraph: MeetingHistorySnapshot.Paragraph) throws {
+                try insert(.source, paragraph.effectiveSource, paragraphID: paragraph.id)
                 if paragraph.status != .original, !paragraph.isTranslationOutdated, let translation = paragraph.translation {
                     try insert(.translation, translation, paragraphID: paragraph.id)
                 }
+            }
+
+            switch location {
+            case .paragraph(let index):
+                try insertParagraph(meeting.snapshot.paragraphs[index])
+                return
+            case .minutes:
+                break
+            case nil:
+                try insert(.title, meeting.entry.title)
+                for paragraph in meeting.snapshot.paragraphs { try insertParagraph(paragraph) }
             }
             if let minutes = meeting.snapshot.minutes {
                 for item in minutes.items {

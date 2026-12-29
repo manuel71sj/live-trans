@@ -10,6 +10,7 @@ struct MeetingHistoryView: View {
     @State private var renameTarget: MeetingHistoryEntry?
     @State private var renameConflict = false
     @State private var deleteTarget: MeetingHistoryEntry?
+    @State private var historySearchTerm: String?
 
     let model: SessionModel
 
@@ -27,9 +28,15 @@ struct MeetingHistoryView: View {
         NavigationStack {
             List {
                 NavigationLink {
-                    MeetingHistorySearchView()
+                    MeetingHistorySearchView(submittedTerm: $historySearchTerm)
                 } label: {
                     Label("이력 검색", systemImage: "magnifyingglass")
+                }
+                .disabled(mutation != nil)
+                NavigationLink {
+                    MeetingHistoryQuestionView()
+                } label: {
+                    Label("여러 회의에 질문", systemImage: "questionmark.bubble")
                 }
                 .disabled(mutation != nil)
                 Section("현재 회의") { saveControls }
@@ -224,9 +231,16 @@ struct MeetingHistoryView: View {
 
 private struct MeetingHistorySearchView: View {
     @FocusState private var searchFocused: Bool
-    @State private var query = ""
+    @Binding private var submittedTerm: String?
+    @State private var query: String
     @State private var status = Status.idle
+    @State private var archiveChanged = false
     @State private var requestTask: Task<Void, Never>?
+
+    init(submittedTerm: Binding<String?>) {
+        _submittedTerm = submittedTerm
+        _query = State(initialValue: submittedTerm.wrappedValue ?? "")
+    }
 
     private enum Action: Equatable { case search, rebuild }
 
@@ -269,6 +283,15 @@ private struct MeetingHistorySearchView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .navigationTitle("이력 검색")
+        .onAppear {
+            let idle: Bool = if case .idle = status { true } else { false }
+            if submittedTerm == term, !term.isEmpty, archiveChanged || idle {
+                archiveChanged = false
+                start(.search)
+            } else if term.isEmpty {
+                searchFocused = true
+            }
+        }
         .onDisappear {
             if requestTask != nil { resetSearch() }
         }
@@ -319,7 +342,8 @@ private struct MeetingHistorySearchView: View {
         NavigationLink {
             ArchivedMeetingView(
                 entry: hit.entry,
-                paragraphDestination: hit.paragraphID.map { .init(id: $0, field: hit.field) }
+                paragraphDestination: hit.paragraphID.map { .init(id: $0, field: hit.field) },
+                onAmendmentApplied: { archiveChanged = true }
             )
         } label: {
             VStack(alignment: .leading, spacing: 4) {
@@ -342,7 +366,10 @@ private struct MeetingHistorySearchView: View {
     private func changeQuery(_ value: String) {
         let previousTerm = term
         query = value
-        if term != previousTerm { resetSearch() }
+        if term != previousTerm {
+            submittedTerm = nil
+            resetSearch()
+        }
     }
 
     private func resetSearch() {
@@ -354,6 +381,7 @@ private struct MeetingHistorySearchView: View {
     private func start(_ action: Action) {
         let term = term
         guard !isRebuilding, action == .rebuild || (!term.isEmpty && requestTask == nil) else { return }
+        submittedTerm = term.isEmpty ? nil : term
         requestTask?.cancel()
         searchFocused = false
         status = .running(action)
@@ -447,7 +475,7 @@ private struct MeetingHistoryRenameView: View {
     }
 }
 
-private struct ArchivedMeetingView: View {
+struct ArchivedMeetingView: View {
     struct ParagraphDestination {
         let id: UUID
         let field: MeetingHistorySearchHit.Field
@@ -455,13 +483,20 @@ private struct ArchivedMeetingView: View {
 
     let entry: MeetingHistoryEntry
     let paragraphDestination: ParagraphDestination?
+    let expectedEvidence: HistoryQuestion.Reference?
+    let onAmendmentApplied: () -> Void
     @State private var archive = Archive.loading
+    @State private var amendment: MeetingHistoryAmendment.Source?
+    @State private var amended = false
 
     private enum Archive { case loading, loaded(SavedMeeting), failed(String) }
 
-    init(entry: MeetingHistoryEntry, paragraphDestination: ParagraphDestination? = nil) {
+    init(entry: MeetingHistoryEntry, paragraphDestination: ParagraphDestination? = nil,
+         expectedEvidence: HistoryQuestion.Reference? = nil, onAmendmentApplied: @escaping () -> Void = {}) {
         self.entry = entry
         self.paragraphDestination = paragraphDestination
+        self.expectedEvidence = expectedEvidence
+        self.onAmendmentApplied = onAmendmentApplied
     }
 
     private var currentTitle: String {
@@ -474,7 +509,10 @@ private struct ArchivedMeetingView: View {
             case .loading:
                 ProgressView("회의 기록을 불러오는 중…")
             case .loaded(let meeting):
-                ArchivedMeetingContent(meeting: meeting, paragraphDestination: paragraphDestination)
+                let targetParagraph = amended ? nil : paragraphDestination
+                ArchivedMeetingContent(meeting: meeting, paragraphDestination: targetParagraph) { target, text in
+                    amendment = MeetingHistoryAmendment.Source(entry: meeting.entry, target: target, text: text)
+                }
             case .failed(let message):
                 ContentUnavailableView {
                     Label("회의 기록을 열지 못했습니다", systemImage: "exclamationmark.circle")
@@ -489,6 +527,15 @@ private struct ArchivedMeetingView: View {
             }
         }
         .navigationTitle(currentTitle)
+        .sheet(isPresented: Binding(get: { amendment != nil }, set: { if !$0 { amendment = nil } })) {
+            if let amendment {
+                MeetingHistoryAmendmentView(source: amendment) { updated in
+                    archive = .loaded(updated)
+                    amended = true
+                    onAmendmentApplied()
+                }
+            }
+        }
         .task { await load() }
     }
 
@@ -496,6 +543,10 @@ private struct ArchivedMeetingView: View {
         do {
             let meeting = try await MeetingHistoryStore.local.load(entry.id)
             guard !Task.isCancelled else { return }
+            if let expectedEvidence, !HistoryQuestion.matches(expectedEvidence, in: meeting) {
+                archive = .failed("인용한 근거 문단이 바뀌었습니다. 이전 화면에서 다시 질문해 주세요.")
+                return
+            }
             archive = .loaded(meeting)
         } catch {
             guard !Task.isCancelled else { return }
@@ -507,6 +558,7 @@ private struct ArchivedMeetingView: View {
 private struct ArchivedMeetingContent: View {
     let meeting: SavedMeeting
     let paragraphDestination: ArchivedMeetingView.ParagraphDestination?
+    let requestAmendment: (MeetingHistoryAmendment.Target, String) -> Void
 
     var body: some View {
         let snapshot = meeting.snapshot
@@ -519,7 +571,7 @@ private struct ArchivedMeetingContent: View {
             List {
                 Section("저장 정보") {
                     LabeledContent("저장 시각", value: historyDate(meeting.entry.savedAt))
-                    Text("보기 전용 사본입니다. 현재 회의는 바뀌지 않습니다.")
+                    Text("현재 회의와 별개인 보관 사본입니다. 수정안은 직접 적용한 경우에만 반영됩니다.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
@@ -571,6 +623,10 @@ private struct ArchivedMeetingContent: View {
             if paragraph.isTranslationOutdated {
                 Text("전사 변경 전 번역").font(.caption).foregroundStyle(.secondary)
             }
+            Button("전사 수정 제안") {
+                requestAmendment(.paragraph(paragraph.id), paragraph.edited ?? paragraph.corrected ?? paragraph.source)
+            }
+            .buttonStyle(.borderless)
         }
         .padding(.vertical, 4)
     }
@@ -608,6 +664,10 @@ private struct ArchivedMeetingContent: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
+                        if kind == .minutes {
+                            Button("회의록 수정 제안") { requestAmendment(.minutes(item.id), item.text) }
+                                .buttonStyle(.borderless)
+                        }
                     }
                     .padding(.vertical, 4)
                 }
@@ -616,6 +676,6 @@ private struct ArchivedMeetingContent: View {
     }
 }
 
-private func historyDate(_ date: Date) -> String {
+func historyDate(_ date: Date) -> String {
     date.formatted(.dateTime.year().month().day().hour().minute().second().secondFraction(.fractional(3)))
 }

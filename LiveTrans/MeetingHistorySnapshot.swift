@@ -55,7 +55,7 @@ struct MeetingHistorySnapshot: Codable, Sendable {
         let endSeconds: Double?
         let source: String
         let corrected: String?
-        let edited: String?
+        private(set) var edited: String?
         let draft: String?
         let refined: String?
         let retranslated: String?
@@ -63,13 +63,24 @@ struct MeetingHistorySnapshot: Codable, Sendable {
         let status: TranslationStatus
         let retranslation: RetranslationStatus
 
+        // 이전 형식에는 이 표시가 없다. 보관본 수정 전의 번역은 그대로 두되 최신 번역으로 사용하지 않는다.
+        private var archivedTranslationOutdated: Bool?
+
+        var effectiveSource: String { edited ?? corrected ?? source }
+
         var translation: String? {
-            if status == .original { return edited ?? corrected ?? source }
+            if status == .original { return effectiveSource }
             return retranslated ?? refined ?? draft
         }
 
         var isTranslationOutdated: Bool {
-            translatedSource.map { $0 != (edited ?? corrected ?? source) } ?? false
+            // 번역 최신성은 기존 색인과 같은 문자 비교를 쓴다. 수정·전송 충돌 비교는 별도다.
+            translatedSource.map { $0 != effectiveSource } ?? (archivedTranslationOutdated == true)
+        }
+
+        fileprivate mutating func amend(_ text: String) {
+            if status != .original, translatedSource == nil, translation != nil { archivedTranslationOutdated = true }
+            edited = text
         }
 
         init(_ block: SessionModel.Block) {
@@ -93,10 +104,38 @@ struct MeetingHistorySnapshot: Codable, Sendable {
 
     let sessionID: UUID
     let targetLanguage: String
-    let paragraphs: [Paragraph]
+    private(set) var paragraphs: [Paragraph]
     let notes: String
     let summary: MeetingDraft?
-    let minutes: MeetingDraft?
+    private(set) var minutes: MeetingDraft?
+
+    enum AmendmentLocation {
+        case paragraph(Int), minutes(Int)
+    }
+
+    func locate(_ target: MeetingHistoryAmendment.Target) throws -> (location: AmendmentLocation, text: String) {
+        switch target {
+        case .paragraph(let id):
+            if let index = paragraphs.firstIndex(where: { $0.id == id }) {
+                return (.paragraph(index), paragraphs[index].effectiveSource)
+            }
+        case .minutes(let id):
+            if let minutes, let index = minutes.items.firstIndex(where: { $0.id == id }) {
+                return (.minutes(index), minutes.items[index].text)
+            }
+        }
+        throw MeetingHistoryAmendment.AmendmentError.missingTarget
+    }
+
+    mutating func apply(_ proposal: MeetingHistoryAmendment.Proposal) throws -> AmendmentLocation {
+        let (location, currentText) = try locate(proposal.base.target)
+        try proposal.validate(currentText: currentText)
+        switch location {
+        case .paragraph(let index): paragraphs[index].amend(proposal.text)
+        case .minutes(let index): minutes?.items[index].text = proposal.text
+        }
+        return location
+    }
 
     init(snapshot: SessionModel.Snapshot, drafts: [MeetingDraft.Kind: MeetingDraft]) {
         sessionID = snapshot.id
