@@ -5,6 +5,7 @@ struct MeetingSearchView: View {
     @FocusState private var searchFocused: Bool
     @State private var query = ""
     @State private var showsQuestion = false
+    @State private var showsHistory = false
     @State private var questionDestination: UUID?
     let model: SessionModel
     let openParagraph: (UUID) -> Void
@@ -14,10 +15,15 @@ struct MeetingSearchView: View {
         let hits = term.isEmpty ? [] : model.blocks.compactMap { Hit(block: $0, matching: term) }
         NavigationStack {
             VStack(spacing: 0) {
-                TextField("원문·번역 검색", text: $query)
-                    .textFieldStyle(.roundedBorder)
-                    .focused($searchFocused)
-                    .padding()
+                HStack {
+                    TextField("원문·번역 검색", text: $query)
+                        .textFieldStyle(.roundedBorder)
+                        .focused($searchFocused)
+                    Button("회의 이력") { showsHistory = true }
+                        .buttonStyle(.bordered)
+                        .fixedSize()
+                }
+                .padding()
                 if model.blocks.isEmpty {
                     ContentUnavailableView("현재 회의에 검색할 문단이 없습니다", systemImage: "text.page")
                 } else if term.isEmpty {
@@ -68,6 +74,7 @@ struct MeetingSearchView: View {
                 showsQuestion = false
             }
         }
+        .sheet(isPresented: $showsHistory) { MeetingHistoryView(model: model) }
         #if os(macOS)
         .frame(width: 480, height: 400)
         #endif

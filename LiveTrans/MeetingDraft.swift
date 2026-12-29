@@ -1,7 +1,7 @@
 import Foundation
 import FoundationModels
 
-struct MeetingDraft: Equatable, Sendable {
+struct MeetingDraft: Codable, Equatable, Sendable {
     enum Kind: String, CaseIterable, Identifiable, Sendable {
         case summary, minutes
 
@@ -10,7 +10,7 @@ struct MeetingDraft: Equatable, Sendable {
         var sections: [Section] { self == .summary ? [.summary] : [.decisions, .actions, .unresolved] }
     }
 
-    enum Section: String, CaseIterable, Identifiable, Decodable, Sendable {
+    enum Section: String, CaseIterable, Identifiable, Codable, Sendable {
         case summary, decisions, actions, unresolved
 
         var id: Self { self }
@@ -24,7 +24,7 @@ struct MeetingDraft: Equatable, Sendable {
         }
     }
 
-    struct Item: Identifiable, Equatable, Sendable {
+    struct Item: Identifiable, Codable, Equatable, Sendable {
         var id: UUID = UUID()
         var section: Section
         var text: String = ""
