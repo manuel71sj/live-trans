@@ -13,6 +13,12 @@ struct MeetingHistoryView: View {
     @State private var historySearchTerm: String?
 
     let model: SessionModel
+    let suggestedTitle: String
+
+    init(model: SessionModel, suggestedTitle: String = "회의 기록") {
+        self.model = model
+        self.suggestedTitle = suggestedTitle
+    }
 
     private enum ListStatus: Equatable { case loading, ready, failed(String) }
     private enum Mutation { case save, delete }
@@ -196,7 +202,7 @@ struct MeetingHistoryView: View {
         Task {
             defer { mutation = nil }
             do {
-                let entry = try await MeetingHistoryStore.local.save(frozen, title: "회의 기록")
+                let entry = try await MeetingHistoryStore.local.save(frozen, title: suggestedTitle)
                 savedCopy = true
                 if listStatus == .ready {
                     let index = entries.firstIndex { $0.savedAt <= entry.savedAt } ?? entries.endIndex

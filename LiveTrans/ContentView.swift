@@ -20,6 +20,7 @@ struct ContentView: View {
     @State private var downloadConfiguration: TranslationSession.Configuration?
     @State private var scrollPosition = ScrollPosition(idType: UUID.self, edge: .bottom)
     @State private var showsMeetingSearch = false
+    @State private var showsSubtitleImport = false
     @State private var paragraphDestination: UUID?
     @State private var selectedBlock: UUID?
     @State private var meetingEditor: MeetingEditor?
@@ -124,6 +125,13 @@ struct ContentView: View {
                 }
                 .keyboardShortcut("f")
                 Button {
+                    showsSubtitleImport = true
+                } label: {
+                    Label("자막 가져오기", systemImage: "captions.bubble")
+                        .labelStyle(.iconOnly)
+                }
+                .disabled(sourceLocale == nil || targetLanguage == nil)
+                Button {
                     if let id = model.sessionID { meetingEditor = .notes(id) }
                 } label: {
                     Label("회의 메모", systemImage: "note.text")
@@ -187,6 +195,11 @@ struct ContentView: View {
                 showsMeetingSearch = false
             }
             .id(model.sessionID)
+        }
+        .sheet(isPresented: $showsSubtitleImport) {
+            if let sourceLocale, let targetLanguage {
+                MeetingSubtitleView(source: sourceLocale.language, target: targetLanguage)
+            }
         }
         .sheet(item: $meetingEditor, onDismiss: revealParagraphDestination) { editor in
             switch editor {

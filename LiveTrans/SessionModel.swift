@@ -1,4 +1,5 @@
 import AVFoundation
+import CryptoKit
 import Observation
 import Speech
 
@@ -163,6 +164,28 @@ final class SessionModel {
     private var locale: Locale?
     private var secondaryLocale: Locale?
     private var targetLanguage: Locale.Language?
+
+    /// 검증을 마친 자막은 라이브 입력과 공유하지 않는 모델에서 한 번만 시작한다.
+    func startImported(cues: [MeetingSubtitle.Cue], source: Locale.Language, target: Locale.Language) {
+        precondition(sessionID == nil)
+        let id = UUID()
+        sessionID = id
+        targetLanguage = target
+        blocks.reserveCapacity(cues.count)
+        for cue in cues {
+            let start = CMTime(value: cue.startMilliseconds, timescale: 1000)
+            let end = CMTime(value: cue.endMilliseconds, timescale: 1000)
+            appendBlock(cue.text, range: CMTimeRange(start: start, end: end), language: source,
+                        targetLanguage: target, sessionID: id, fromSpeech: false)
+        }
+    }
+
+    func cancelImportedTranslation() {
+        sessionID = nil
+        translationTask?.cancel()
+        translationTask = nil
+        pendingTranslations = 0
+    }
 
     /// 마이크 장치가 nil이면 시스템 기본 입력을 쓴다. 보조 언어가 있으면 같은 입력으로 함께 받아 적는다.
     func start(locale: Locale, secondary: Locale?, target: Locale.Language, source: Transcriber.Source) async {
@@ -427,6 +450,12 @@ final class SessionModel {
         let end = paragraph.reduce(start) { max($0, $1.range.end) }
         let range = CMTimeRange(start: start, end: end)
         flushedCount = paragraph.endIndex
+        appendBlock(text, range: range, language: language, targetLanguage: targetLanguage, sessionID: sessionID, fromSpeech: true)
+    }
+
+    private func appendBlock(_ text: String, range: CMTimeRange, language: Locale.Language,
+                             targetLanguage: Locale.Language, sessionID: UUID, fromSpeech: Bool) {
+        let start = range.start
         let isOriginal = language.languageCode == targetLanguage.languageCode
         let block = Block(language: language, range: range, source: text, stage: isOriginal ? .original : .translating)
         let position = blocks.last.map { start < $0.range.start } == true
@@ -446,11 +475,12 @@ final class SessionModel {
         // 외부 모델이 느려도 다음 문단의 1차 번역이 밀리지 않는다.
         let previousTranslation = translationTask
         let translation = Task<String?, Never> {
+            defer { if !fromSpeech, self.sessionID == sessionID { pendingTranslations -= 1 } }
             _ = await previousTranslation?.value
             guard let startIndex = currentIndex() else { return nil }
             // 전사 보정에 실패하면 원전사 그대로 번역한다.
             var source = text
-            if UserDefaults.standard.bool(forKey: SettingsKey.correctEnabled) {
+            if fromSpeech, UserDefaults.standard.bool(forKey: SettingsKey.correctEnabled) {
                 let context = startIndex > 0 ? blocks[startIndex - 1] : nil
                 let corrected = try? await Translator.correct(
                     source: text,
@@ -482,6 +512,7 @@ final class SessionModel {
             }
         }
         translationTask = translation
+        guard fromSpeech else { return }
 
         let previousRefine = refineTask
         refineTask = Task {
@@ -502,5 +533,14 @@ final class SessionModel {
                 if blocks[index].stage != .retranslated { blocks[index].stage = .refined }
             }
         }
+    }
+}
+
+@MainActor
+enum MeetingSubtitleImports {
+    private static var signatures: Set<SHA256.Digest> = []
+
+    static func insert(_ signature: SHA256.Digest) -> Bool {
+        signatures.insert(signature).inserted
     }
 }
