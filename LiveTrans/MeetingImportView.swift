@@ -1,17 +1,20 @@
 import CoreMedia
+import CryptoKit
 import Foundation
 import SwiftUI
 import Translation
 import UniformTypeIdentifiers
 
-struct MeetingSubtitleView: View {
-    let source: Locale.Language
+struct MeetingImportView: View {
+    let kind: MeetingFileImports.Kind
+    let source: Locale
     let target: Locale.Language
 
     @Environment(\.dismiss) private var dismiss
     @State private var model = SessionModel()
     @State private var choosingFile = false
     @State private var importTask: Task<Void, Never>?
+    @State private var isTranscribing = false
     @State private var importedFile: ImportedFile?
     @State private var failure: String?
     @State private var showsHistory = false
@@ -21,7 +24,7 @@ struct MeetingSubtitleView: View {
         let title: String
     }
 
-    private static let allowedTypes: [UTType] = {
+    private static let subtitleTypes: [UTType] = {
         let extensions = ["srt", "vtt"]
         let types = extensions.compactMap { UTType(filenameExtension: $0) }
         return types.count == extensions.count && !types.contains(where: \.isDynamic)
@@ -30,12 +33,19 @@ struct MeetingSubtitleView: View {
 
     private static let displayLocale = Locale(identifier: "ko")
 
-    private var sameLanguage: Bool { source.languageCode == target.languageCode }
+    private var isAudio: Bool { kind == .audio }
+    private var allowedTypes: [UTType] { isAudio ? [.wav, .mpeg4Audio, .mp3] : Self.subtitleTypes }
+    private var sameLanguage: Bool { source.language.languageCode == target.languageCode }
+
+    private var importProgress: String {
+        if !isAudio { return "자막 파일을 확인하는 중…" }
+        return isTranscribing ? "오디오 파일을 기기에서 전사하는 중…" : "번역 언어팩을 확인하는 중…"
+    }
 
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 0) {
-                Text("원문: \(name(of: source)) · 번역: \(name(of: target))")
+                Text("원문: \(name(of: source.language)) · 번역: \(name(of: target))")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal)
@@ -46,7 +56,7 @@ struct MeetingSubtitleView: View {
                     welcome
                 }
             }
-            .navigationTitle("자막 가져오기")
+            .navigationTitle(isAudio ? "오디오 파일 전사" : "자막 가져오기")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("닫기", role: .cancel) {
@@ -59,7 +69,7 @@ struct MeetingSubtitleView: View {
         #if os(macOS)
         .frame(width: 640, height: 540)
         #endif
-        .fileImporter(isPresented: $choosingFile, allowedContentTypes: Self.allowedTypes) { result in
+        .fileImporter(isPresented: $choosingFile, allowedContentTypes: allowedTypes) { result in
             switch result {
             case .success(let url):
                 importTask = Task { await importFile(url) }
@@ -80,8 +90,12 @@ struct MeetingSubtitleView: View {
     private var welcome: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Text("시간 정보가 있는 SRT(.srt) 또는 WebVTT(.vtt) 자막 파일을 선택하세요.")
-                Text("원문과 번역 언어는 메인 화면에서 선택한 값을 사용합니다. 자막은 기기에서만 번역하며, 직접 저장하기 전까지 회의 이력에 남지 않습니다.")
+                Text(isAudio
+                     ? "WAV(.wav), M4A(.m4a), MP3(.mp3) 오디오 파일을 선택하세요."
+                     : "시간 정보가 있는 SRT(.srt) 또는 WebVTT(.vtt) 자막 파일을 선택하세요.")
+                Text(isAudio
+                     ? "메인 화면에서 선택한 원문 언어 하나로 기기에서 전사한 뒤 번역합니다. 음성 파일은 앱에 저장하지 않으며, 직접 저장할 때만 전사·번역 텍스트와 시간 정보가 회의 이력에 남습니다."
+                     : "원문과 번역 언어는 메인 화면에서 선택한 값을 사용합니다. 자막은 기기에서만 번역하며, 직접 저장하기 전까지 회의 이력에 남지 않습니다.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 if let failure {
@@ -89,13 +103,14 @@ struct MeetingSubtitleView: View {
                         .foregroundStyle(.red)
                 }
                 if importTask != nil {
-                    ProgressView("자막 파일을 확인하는 중…")
+                    ProgressView(importProgress)
                 } else {
                     Button {
                         failure = nil
                         choosingFile = true
                     } label: {
-                        Label("자막 파일 선택", systemImage: "doc")
+                        Label(isAudio ? "오디오 파일 선택" : "자막 파일 선택",
+                              systemImage: isAudio ? "waveform" : "doc")
                     }
                     .buttonStyle(.borderedProminent)
                 }
@@ -112,7 +127,7 @@ struct MeetingSubtitleView: View {
                 .font(.headline)
                 .lineLimit(2)
             if model.isFinalizingTranslations {
-                ProgressView("기기에서 자막을 번역하는 중…")
+                ProgressView(isAudio ? "기기에서 전사 결과를 번역하는 중…" : "기기에서 자막을 번역하는 중…")
                     .controlSize(.small)
             } else if sameLanguage {
                 Text("원문과 번역 언어가 같아 원문만 표시합니다.")
@@ -124,7 +139,7 @@ struct MeetingSubtitleView: View {
         .padding()
 
         List(model.blocks) { block in
-            cueRow(block)
+            paragraphRow(block)
         }
         .listStyle(.plain)
 
@@ -138,7 +153,7 @@ struct MeetingSubtitleView: View {
         .padding()
     }
 
-    private func cueRow(_ block: SessionModel.Block) -> some View {
+    private func paragraphRow(_ block: SessionModel.Block) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("\(Self.timestamp(block.range.start)) – \(Self.timestamp(block.range.end))")
                 .font(.caption.monospacedDigit())
@@ -167,45 +182,67 @@ struct MeetingSubtitleView: View {
     }
 
     private func importFile(_ url: URL) async {
-        defer { importTask = nil }
+        defer {
+            isTranscribing = false
+            importTask = nil
+        }
         do {
-            let file = try await MeetingSubtitle.read(url)
             try Task.checkCancellation()
-            let status: LanguageAvailability.Status
-            if sameLanguage {
-                status = .installed
-            } else {
-                status = await Translator.status(from: source, to: target)
+            switch kind {
+            case .subtitle:
+                let file = try await MeetingSubtitle.read(url)
+                guard try await translationIsReady() else { return }
+                let paragraphs = file.cues.lazy.map { cue in
+                    let start = CMTime(value: cue.startMilliseconds, timescale: 1_000)
+                    let end = CMTime(value: cue.endMilliseconds, timescale: 1_000)
+                    return SessionModel.ImportedParagraph(range: CMTimeRange(start: start, end: end), text: cue.text)
+                }
+                try publishImport(paragraphs, signature: file.signature, url: url, title: file.title)
+            case .audio:
+                guard try await translationIsReady() else { return }
+                isTranscribing = true
+                let file = try await MeetingAudioFile.read(url, locale: source)
+                try publishImport(file.paragraphs, signature: file.signature, url: url,
+                                  title: url.deletingPathExtension().lastPathComponent)
             }
-            try Task.checkCancellation()
-            switch status {
-            case .installed:
-                break
-            case .supported:
-                failure = "번역 언어팩이 설치되어 있지 않습니다. 이 창을 닫고 메인 화면에서 설치한 뒤 다시 가져오세요."
-                return
-            case .unsupported:
-                failure = "기기에서 지원하지 않는 번역 언어쌍입니다. 메인 화면에서 언어를 바꾼 뒤 다시 가져오세요."
-                return
-            @unknown default:
-                failure = "이 언어쌍의 기기 내 번역 지원 상태를 확인할 수 없습니다."
-                return
-            }
-            guard MeetingSubtitleImports.insert(file.signature) else {
-                failure = "이번 앱 실행에서 이미 가져온 자막입니다."
-                return
-            }
-            model.startImported(cues: file.cues, source: source, target: target)
-            importedFile = ImportedFile(name: url.lastPathComponent, title: file.title)
-        } catch is CancellationError {
-            return
         } catch {
             if !Task.isCancelled { showFailure(error) }
         }
     }
 
+    private func translationIsReady() async throws -> Bool {
+        try Task.checkCancellation()
+        if sameLanguage { return true }
+        let status = await Translator.status(from: source.language, to: target)
+        try Task.checkCancellation()
+        switch status {
+        case .installed:
+            return true
+        case .supported:
+            failure = "번역 언어팩이 설치되어 있지 않습니다. 이 창을 닫고 메인 화면에서 설치한 뒤 다시 가져오세요."
+        case .unsupported:
+            failure = "기기에서 지원하지 않는 번역 언어쌍입니다. 메인 화면에서 언어를 바꾼 뒤 다시 가져오세요."
+        @unknown default:
+            failure = "이 언어쌍의 기기 내 번역 지원 상태를 확인할 수 없습니다."
+        }
+        return false
+    }
+
+    private func publishImport(
+        _ paragraphs: some Sequence<SessionModel.ImportedParagraph>, signature: SHA256.Digest, url: URL, title: String
+    ) throws {
+        try Task.checkCancellation()
+        guard MeetingFileImports.insert(signature, kind: kind) else {
+            failure = isAudio ? "이번 앱 실행에서 이미 가져온 오디오 파일입니다." : "이번 앱 실행에서 이미 가져온 자막입니다."
+            return
+        }
+        model.startImported(paragraphs: paragraphs, source: source.language, target: target)
+        importedFile = ImportedFile(name: url.lastPathComponent, title: title)
+    }
+
     private func showFailure(_ error: any Error) {
-        failure = "자막을 가져오지 못했습니다. \(error.localizedDescription)"
+        let prefix = isAudio ? "오디오 파일을 가져오지 못했습니다." : "자막을 가져오지 못했습니다."
+        failure = "\(prefix) \(error.localizedDescription)"
     }
 
     private func cancelWork() {

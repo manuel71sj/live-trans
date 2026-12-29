@@ -20,7 +20,7 @@ struct ContentView: View {
     @State private var downloadConfiguration: TranslationSession.Configuration?
     @State private var scrollPosition = ScrollPosition(idType: UUID.self, edge: .bottom)
     @State private var showsMeetingSearch = false
-    @State private var showsSubtitleImport = false
+    @State private var fileImport: MeetingFileImports.Kind?
     @State private var paragraphDestination: UUID?
     @State private var selectedBlock: UUID?
     @State private var meetingEditor: MeetingEditor?
@@ -124,10 +124,11 @@ struct ContentView: View {
                         .labelStyle(.iconOnly)
                 }
                 .keyboardShortcut("f")
-                Button {
-                    showsSubtitleImport = true
+                Menu {
+                    Button("자막 가져오기", systemImage: "captions.bubble") { fileImport = .subtitle }
+                    Button("오디오 파일 전사", systemImage: "waveform") { fileImport = .audio }
                 } label: {
-                    Label("자막 가져오기", systemImage: "captions.bubble")
+                    Label("파일 가져오기", systemImage: "square.and.arrow.down")
                         .labelStyle(.iconOnly)
                 }
                 .disabled(sourceLocale == nil || targetLanguage == nil)
@@ -196,9 +197,9 @@ struct ContentView: View {
             }
             .id(model.sessionID)
         }
-        .sheet(isPresented: $showsSubtitleImport) {
+        .sheet(item: $fileImport) { kind in
             if let sourceLocale, let targetLanguage {
-                MeetingSubtitleView(source: sourceLocale.language, target: targetLanguage)
+                MeetingImportView(kind: kind, source: sourceLocale, target: targetLanguage)
             }
         }
         .sheet(item: $meetingEditor, onDismiss: revealParagraphDestination) { editor in

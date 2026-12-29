@@ -51,6 +51,11 @@ final class SessionModel {
         let notes: String
     }
 
+    nonisolated struct ImportedParagraph: Sendable {
+        let range: CMTimeRange
+        let text: String
+    }
+
     /// 확정된 전사 결과 하나. 두 언어의 결과를 시간·신뢰도로 견주기 위해 구간을 함께 둔다.
     private struct Segment {
         let text: String
@@ -165,17 +170,15 @@ final class SessionModel {
     private var secondaryLocale: Locale?
     private var targetLanguage: Locale.Language?
 
-    /// 검증을 마친 자막은 라이브 입력과 공유하지 않는 모델에서 한 번만 시작한다.
-    func startImported(cues: [MeetingSubtitle.Cue], source: Locale.Language, target: Locale.Language) {
+    /// 검증을 마친 파일 문단은 라이브 입력과 공유하지 않는 모델에서 한 번만 시작한다.
+    func startImported(paragraphs: some Sequence<ImportedParagraph>, source: Locale.Language, target: Locale.Language) {
         precondition(sessionID == nil)
         let id = UUID()
         sessionID = id
         targetLanguage = target
-        blocks.reserveCapacity(cues.count)
-        for cue in cues {
-            let start = CMTime(value: cue.startMilliseconds, timescale: 1000)
-            let end = CMTime(value: cue.endMilliseconds, timescale: 1000)
-            appendBlock(cue.text, range: CMTimeRange(start: start, end: end), language: source,
+        blocks.reserveCapacity(paragraphs.underestimatedCount)
+        for paragraph in paragraphs {
+            appendBlock(paragraph.text, range: paragraph.range, language: source,
                         targetLanguage: target, sessionID: id, fromSpeech: false)
         }
     }
@@ -537,10 +540,24 @@ final class SessionModel {
 }
 
 @MainActor
-enum MeetingSubtitleImports {
-    private static var signatures: Set<SHA256.Digest> = []
+enum MeetingFileImports {
+    enum Kind: Identifiable {
+        case subtitle, audio
+        var id: Self { self }
+    }
 
-    static func insert(_ signature: SHA256.Digest) -> Bool {
-        signatures.insert(signature).inserted
+    private struct Key: Hashable {
+        let signature: SHA256.Digest
+        let kind: Kind
+    }
+
+    private static var signatures: Set<Key> = []
+
+    static func contains(_ signature: SHA256.Digest, kind: Kind) -> Bool {
+        signatures.contains(Key(signature: signature, kind: kind))
+    }
+
+    static func insert(_ signature: SHA256.Digest, kind: Kind) -> Bool {
+        signatures.insert(Key(signature: signature, kind: kind)).inserted
     }
 }
