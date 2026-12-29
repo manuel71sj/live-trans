@@ -7,6 +7,33 @@ struct MeetingHistoryEntry: Identifiable, Equatable, Sendable {
     let savedAt: Date
 }
 
+struct MeetingHistorySearchHit: Identifiable, Equatable, Sendable {
+    enum Field: String, Sendable {
+        case title, source, translation, minutes
+
+        var label: String {
+            switch self {
+            case .title: "제목"
+            case .source: "원문"
+            case .translation: "번역"
+            case .minutes: "회의록"
+            }
+        }
+    }
+
+    let id: Int64
+    let entry: MeetingHistoryEntry
+    let field: Field
+    let paragraphID: UUID?
+    let text: String
+}
+
+private func normalizedSearchText(_ text: String) -> String {
+    var folded = text.folding(options: [.caseInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+    folded.unicodeScalars.removeAll { $0.properties.isWhitespace }
+    return folded.precomposedStringWithCanonicalMapping
+}
+
 struct SavedMeeting: Sendable {
     let entry: MeetingHistoryEntry
     let snapshot: MeetingHistorySnapshot
@@ -23,7 +50,7 @@ actor MeetingHistoryStore {
     }
 
     func list() throws -> [MeetingHistoryEntry] {
-        try withDatabase { db in
+        try withArchive { db, _ in
             try db.withStatement("SELECT id, title, saved_at FROM meetings ORDER BY saved_at DESC, id ASC") { statement in
                 var entries: [MeetingHistoryEntry] = []
                 while try db.next(statement) {
@@ -34,10 +61,57 @@ actor MeetingHistoryStore {
         }
     }
 
+    func search(_ query: String) throws -> [MeetingHistorySearchHit] {
+        try Task.checkCancellation()
+        let normalized = normalizedSearchText(query)
+        guard !normalized.isEmpty else { return [] }
+        let useTrigrams = normalized.unicodeScalars.prefix(3).count == 3
+        let predicate = useTrigrams
+            ? "r.id IN (SELECT rowid FROM history_fts WHERE history_fts MATCH ?)"
+            : "instr(r.normalized, ?) > 0"
+        // Binding protects the SQL; quoting and escaping protect the literal inside the FTS query language.
+        let needle = useTrigrams ? "\"" + normalized.replacingOccurrences(of: "\"", with: "\"\"") + "\"" : normalized
+        return try withArchive { db, version in
+            try db.prepareSearchIndex(version: version)
+            return try db.withStatement("""
+                SELECT m.id, m.title, m.saved_at, r.id, r.field, r.paragraph_id, r.display
+                FROM history_search_rows r JOIN meetings m ON m.id = r.meeting_id
+                WHERE \(predicate)
+                ORDER BY m.saved_at DESC, m.id ASC, r.id ASC
+                """) { statement in
+                try db.bind(needle, at: 1, to: statement)
+                var hits: [MeetingHistorySearchHit] = []
+                while try db.next(statement) {
+                    try Task.checkCancellation()
+                    guard let field = MeetingHistorySearchHit.Field(rawValue: try db.text(statement, 4)) else {
+                        throw HistoryError.invalidRecord
+                    }
+                    let paragraphID: UUID?
+                    if sqlite3_column_type(statement, 5) == SQLITE_NULL {
+                        paragraphID = nil
+                    } else {
+                        guard let id = UUID(uuidString: try db.text(statement, 5)) else { throw HistoryError.invalidRecord }
+                        paragraphID = id
+                    }
+                    hits.append(MeetingHistorySearchHit(id: sqlite3_column_int64(statement, 3),
+                                                        entry: try db.entry(statement), field: field,
+                                                        paragraphID: paragraphID, text: try db.text(statement, 6)))
+                }
+                return hits
+            }
+        }
+    }
+
+    func rebuildSearchIndex() throws {
+        try withArchive(writing: true) { db, version in
+            try db.prepareSearchIndex(version: version, rebuild: true)
+        }
+    }
+
     func save(_ snapshot: MeetingHistorySnapshot, title: String) throws -> MeetingHistoryEntry {
         let payload = try JSONEncoder().encode(snapshot)
         let entry = MeetingHistoryEntry(id: UUID(), title: title, savedAt: Date())
-        try withDatabase(writing: true) { db in
+        try withArchive(writing: true) { db, version in
             try payload.withUnsafeBytes { bytes in
                 try db.withStatement("INSERT INTO meetings (id, title, saved_at, snapshot) VALUES (?, ?, ?, ?)") { statement in
                     try db.bind(entry.id.uuidString, at: 1, to: statement)
@@ -48,37 +122,42 @@ actor MeetingHistoryStore {
                     try db.changeOne(statement)
                 }
             }
+            if version == 2 { try db.index(SavedMeeting(entry: entry, snapshot: snapshot)) }
         }
         return entry
     }
 
     func load(_ id: UUID) throws -> SavedMeeting {
-        try withDatabase { db in
+        try withArchive { db, _ in
             try db.withStatement("SELECT id, title, saved_at, snapshot FROM meetings WHERE id = ?") { statement in
                 try db.bind(id.uuidString, at: 1, to: statement)
                 guard try db.next(statement) else { throw HistoryError.notFound }
-                let entry = try db.entry(statement)
-                guard sqlite3_column_type(statement, 3) == SQLITE_BLOB,
-                      let bytes = sqlite3_column_blob(statement, 3) else { throw HistoryError.invalidRecord }
-                let payload = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 3)))
-                return SavedMeeting(entry: entry, snapshot: try JSONDecoder().decode(MeetingHistorySnapshot.self, from: payload))
+                return try db.savedMeeting(statement)
             }
         }
     }
 
     func rename(_ confirmed: MeetingHistoryEntry, title: String) throws {
-        try withDatabase(writing: true) { db in
+        try withArchive(writing: true) { db, version in
             try db.withStatement("UPDATE meetings SET title = ? WHERE id = ? AND title = ?") { statement in
                 try db.bind(title, at: 1, to: statement)
                 try db.bind(confirmed.id.uuidString, at: 2, to: statement)
                 try db.bind(confirmed.title, at: 3, to: statement)
                 try db.changeOne(statement)
             }
+            if version == 2 {
+                try db.withStatement("UPDATE history_search_rows SET display = ?, normalized = ? WHERE meeting_id = ? AND field = 'title'") { statement in
+                    try db.bind(title, at: 1, to: statement)
+                    try db.bind(normalizedSearchText(title), at: 2, to: statement)
+                    try db.bind(confirmed.id.uuidString, at: 3, to: statement)
+                    try db.changeOne(statement, or: .incompleteSearchIndex)
+                }
+            }
         }
     }
 
     func delete(_ confirmed: MeetingHistoryEntry) throws {
-        try withDatabase(writing: true) { db in
+        try withArchive(writing: true) { db, _ in
             try db.withStatement("DELETE FROM meetings WHERE id = ? AND title = ?") { statement in
                 try db.bind(confirmed.id.uuidString, at: 1, to: statement)
                 try db.bind(confirmed.title, at: 2, to: statement)
@@ -87,7 +166,7 @@ actor MeetingHistoryStore {
         }
     }
 
-    private func withDatabase<T>(writing: Bool = false, _ body: (HistoryDatabase) throws -> T) throws -> T {
+    private func withArchive<T>(writing: Bool = false, _ body: (HistoryDatabase, Int64) throws -> T) throws -> T {
         let directory = databaseURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         #if os(iOS)
@@ -105,9 +184,9 @@ actor MeetingHistoryStore {
         defer { sqlite3_close(handle) }
         guard result == SQLITE_OK, let handle else { throw HistoryError.sqlite(String(cString: sqlite3_errmsg(handle))) }
         let db = HistoryDatabase(handle: handle)
+        try db.execute("PRAGMA foreign_keys = ON")
         try db.execute(writing ? "BEGIN IMMEDIATE" : "BEGIN")
-        try db.prepareSchema()
-        let value = try body(db)
+        let value = try body(db, db.prepareArchive())
         try db.execute("COMMIT")
         return value
     }
@@ -116,29 +195,109 @@ actor MeetingHistoryStore {
 private struct HistoryDatabase {
     let handle: OpaquePointer
 
-    func prepareSchema() throws {
+    // 원본 기록은 검색 색인의 이전이나 재생성이 실패해도 v1에서 계속 열 수 있다.
+    func prepareArchive() throws -> Int64 {
         let version = try integer("PRAGMA user_version")
-        guard version == 0 || version == 1 else { throw HistoryError.unsupportedVersion(version) }
+        guard (0...2).contains(version) else { throw HistoryError.unsupportedVersion(version) }
         // SQLite's application ID distinguishes this format from unrelated databases of the same version.
         let historyID: Int64 = 0x4C544D48 // LTMH
         let applicationID = try integer("PRAGMA application_id")
-        if version == 1 {
-            guard applicationID == historyID else { throw HistoryError.unrecognizedDatabase }
-            return
+        if version == 0 {
+            guard applicationID == 0, try integer("SELECT count(*) FROM sqlite_schema") == 0 else {
+                throw HistoryError.unrecognizedDatabase
+            }
+            try execute("""
+                CREATE TABLE meetings (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    title TEXT NOT NULL,
+                    saved_at REAL NOT NULL,
+                    snapshot BLOB NOT NULL
+                ) STRICT
+                """)
+            try execute("PRAGMA application_id = \(historyID); PRAGMA user_version = 1")
+            return 1
         }
-        guard applicationID == 0, try integer("SELECT count(*) FROM sqlite_schema") == 0 else {
-            throw HistoryError.unrecognizedDatabase
+        guard applicationID == historyID else { throw HistoryError.unrecognizedDatabase }
+        return version
+    }
+
+    func prepareSearchIndex(version: Int64, rebuild: Bool = false) throws {
+        try Task.checkCancellation()
+        if version == 2 {
+            guard rebuild else { return }
+            // Dropping the content table also drops its index and triggers. Never drop the archive.
+            try execute("DROP TABLE IF EXISTS history_search_rows; DROP TABLE IF EXISTS history_fts")
         }
         try execute("""
-            CREATE TABLE meetings (
-                id TEXT PRIMARY KEY NOT NULL,
-                title TEXT NOT NULL,
-                saved_at REAL NOT NULL,
-                snapshot BLOB NOT NULL
-            ) STRICT
+            CREATE TABLE history_search_rows (
+                id INTEGER PRIMARY KEY,
+                meeting_id TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+                field TEXT NOT NULL,
+                paragraph_id TEXT,
+                display TEXT NOT NULL,
+                normalized TEXT NOT NULL
+            ) STRICT;
+            CREATE INDEX history_search_meeting_field ON history_search_rows(meeting_id, field);
+            CREATE VIRTUAL TABLE history_fts USING fts5(
+                normalized, content='history_search_rows', content_rowid='id', tokenize='trigram case_sensitive 1'
+            );
+            CREATE TRIGGER history_search_insert AFTER INSERT ON history_search_rows BEGIN
+                INSERT INTO history_fts(rowid, normalized) VALUES (new.id, new.normalized);
+            END;
+            CREATE TRIGGER history_search_delete AFTER DELETE ON history_search_rows BEGIN
+                INSERT INTO history_fts(history_fts, rowid, normalized) VALUES ('delete', old.id, old.normalized);
+            END;
+            CREATE TRIGGER history_search_update AFTER UPDATE OF normalized ON history_search_rows
+            WHEN old.normalized != new.normalized BEGIN
+                INSERT INTO history_fts(history_fts, rowid, normalized) VALUES ('delete', old.id, old.normalized);
+                INSERT INTO history_fts(rowid, normalized) VALUES (new.id, new.normalized);
+            END;
             """)
-        try execute("PRAGMA application_id = \(historyID)")
-        try execute("PRAGMA user_version = 1")
+        try withStatement("SELECT id, title, saved_at, snapshot FROM meetings ORDER BY rowid") { statement in
+            while try next(statement) {
+                try Task.checkCancellation()
+                try index(savedMeeting(statement))
+            }
+        }
+        if version != 2 { try execute("PRAGMA user_version = 2") }
+    }
+
+    func index(_ meeting: SavedMeeting) throws {
+        try withStatement("INSERT INTO history_search_rows(meeting_id, field, paragraph_id, display, normalized) VALUES (?, ?, ?, ?, ?)") { statement in
+            // sqlite3_reset retains the bindings, so the meeting key is bound just once for this copy.
+            try bind(meeting.entry.id.uuidString, at: 1, to: statement)
+            func insert(_ field: MeetingHistorySearchHit.Field, _ display: String, paragraphID: UUID? = nil) throws {
+                let normalized = normalizedSearchText(display)
+                guard field == .title || !normalized.isEmpty else { return }
+                try bind(field.rawValue, at: 2, to: statement)
+                if let paragraphID {
+                    try bind(paragraphID.uuidString, at: 3, to: statement)
+                } else {
+                    try check(sqlite3_bind_null(statement, 3))
+                }
+                try bind(display, at: 4, to: statement)
+                try bind(normalized, at: 5, to: statement)
+                try changeOne(statement)
+                try check(sqlite3_reset(statement))
+            }
+
+            try insert(.title, meeting.entry.title)
+            for paragraph in meeting.snapshot.paragraphs {
+                try insert(.source, paragraph.edited ?? paragraph.corrected ?? paragraph.source, paragraphID: paragraph.id)
+                if paragraph.status != .original, !paragraph.isTranslationOutdated, let translation = paragraph.translation {
+                    try insert(.translation, translation, paragraphID: paragraph.id)
+                }
+            }
+            if let minutes = meeting.snapshot.minutes {
+                for item in minutes.items {
+                    try insert(.minutes, item.text)
+                    if item.section == .actions {
+                        if !item.assignee.isEmpty { try insert(.minutes, item.assignee) }
+                        if !item.due.isEmpty { try insert(.minutes, item.due) }
+                    }
+                }
+            }
+        }
     }
 
     func execute(_ sql: String) throws {
@@ -178,22 +337,31 @@ private struct HistoryDatabase {
         }
     }
 
-    func changeOne(_ statement: OpaquePointer) throws {
-        guard try !next(statement), sqlite3_changes(handle) == 1 else { throw HistoryError.changeFailed }
+    func changeOne(_ statement: OpaquePointer, or error: HistoryError = .changeFailed) throws {
+        guard try !next(statement), sqlite3_changes(handle) == 1 else { throw error }
+    }
+
+    func text(_ statement: OpaquePointer, _ index: Int32) throws -> String {
+        guard sqlite3_column_type(statement, index) == SQLITE_TEXT,
+              let pointer = sqlite3_column_text(statement, index),
+              let value = String(bytes: UnsafeBufferPointer(start: pointer, count: Int(sqlite3_column_bytes(statement, index))),
+                                 encoding: .utf8) else { throw HistoryError.invalidRecord }
+        return value
     }
 
     func entry(_ statement: OpaquePointer) throws -> MeetingHistoryEntry {
-        func text(_ index: Int32) throws -> String {
-            guard sqlite3_column_type(statement, index) == SQLITE_TEXT,
-                  let pointer = sqlite3_column_text(statement, index),
-                  let value = String(bytes: UnsafeBufferPointer(start: pointer, count: Int(sqlite3_column_bytes(statement, index))),
-                                     encoding: .utf8) else { throw HistoryError.invalidRecord }
-            return value
-        }
-        guard let id = UUID(uuidString: try text(0)), sqlite3_column_type(statement, 2) == SQLITE_FLOAT else {
+        guard let id = UUID(uuidString: try text(statement, 0)), sqlite3_column_type(statement, 2) == SQLITE_FLOAT else {
             throw HistoryError.invalidRecord
         }
-        return MeetingHistoryEntry(id: id, title: try text(1), savedAt: Date(timeIntervalSinceReferenceDate: sqlite3_column_double(statement, 2)))
+        return MeetingHistoryEntry(id: id, title: try text(statement, 1), savedAt: Date(timeIntervalSinceReferenceDate: sqlite3_column_double(statement, 2)))
+    }
+
+    func savedMeeting(_ statement: OpaquePointer) throws -> SavedMeeting {
+        let entry = try entry(statement)
+        guard sqlite3_column_type(statement, 3) == SQLITE_BLOB,
+              let bytes = sqlite3_column_blob(statement, 3) else { throw HistoryError.invalidRecord }
+        let payload = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 3)))
+        return SavedMeeting(entry: entry, snapshot: try JSONDecoder().decode(MeetingHistorySnapshot.self, from: payload))
     }
 }
 
@@ -204,6 +372,7 @@ enum HistoryError: LocalizedError {
     case invalidRecord
     case notFound
     case changeFailed
+    case incompleteSearchIndex
 
     var errorDescription: String? {
         switch self {
@@ -213,6 +382,7 @@ enum HistoryError: LocalizedError {
         case .invalidRecord: "저장된 회의 기록을 읽을 수 없습니다."
         case .notFound: "해당 회의 기록을 찾을 수 없습니다."
         case .changeFailed: "확인한 뒤 기록이 변경되었거나 삭제되었습니다. 목록에서 대상을 다시 확인해 주세요."
+        case .incompleteSearchIndex: "이력 검색에서 색인을 다시 만든 뒤 제목을 변경해 주세요."
         }
     }
 }

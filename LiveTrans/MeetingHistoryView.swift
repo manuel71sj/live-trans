@@ -26,6 +26,12 @@ struct MeetingHistoryView: View {
     var body: some View {
         NavigationStack {
             List {
+                NavigationLink {
+                    MeetingHistorySearchView()
+                } label: {
+                    Label("이력 검색", systemImage: "magnifyingglass")
+                }
+                .disabled(mutation != nil)
                 Section("현재 회의") { saveControls }
                 Section("저장된 회의") { savedMeetings }
             }
@@ -216,6 +222,162 @@ struct MeetingHistoryView: View {
     }
 }
 
+private struct MeetingHistorySearchView: View {
+    @FocusState private var searchFocused: Bool
+    @State private var query = ""
+    @State private var status = Status.idle
+    @State private var requestTask: Task<Void, Never>?
+
+    private enum Action: Equatable { case search, rebuild }
+
+    private enum Status {
+        case idle
+        case running(Action)
+        case results([MeetingHistorySearchHit], indexRebuilt: Bool)
+        case failed(Action, String)
+    }
+
+    private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var isRebuilding: Bool {
+        if case .running(.rebuild) = status { true } else { false }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    TextField("제목·원문·번역·회의록 검색", text: Binding(get: { query }, set: changeQuery))
+                        .textFieldStyle(.roundedBorder)
+                        .focused($searchFocused)
+                        .submitLabel(.search)
+                        .onSubmit { start(.search) }
+                        .disabled(isRebuilding)
+                    Button("검색") { start(.search) }
+                        .buttonStyle(.bordered)
+                        .disabled(term.isEmpty || requestTask != nil)
+                }
+                Button("색인 다시 만들기") { start(.rebuild) }
+                    .buttonStyle(.bordered)
+                    .disabled(isRebuilding)
+                Text("이 기기에 보관된 회의의 검색 색인만 다시 만듭니다. 저장된 회의는 바뀌지 않습니다.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            .padding()
+            results
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .navigationTitle("이력 검색")
+        .onDisappear {
+            if requestTask != nil { resetSearch() }
+        }
+    }
+
+    @ViewBuilder
+    private var results: some View {
+        switch status {
+        case .idle:
+            searchPrompt
+        case .running(let action):
+            ProgressView(action == .rebuild ? "검색 색인을 다시 만드는 중…" : "회의 이력을 검색하는 중…")
+        case .results(let hits, let indexRebuilt):
+            VStack(spacing: 0) {
+                if indexRebuilt {
+                    Label("검색 색인을 다시 만들었습니다.", systemImage: "checkmark.circle")
+                        .font(.callout)
+                        .padding(.horizontal)
+                }
+                if term.isEmpty {
+                    searchPrompt
+                } else if hits.isEmpty {
+                    ContentUnavailableView("일치하는 회의 기록이 없습니다", systemImage: "magnifyingglass")
+                } else {
+                    List(hits) { hit in
+                        resultRow(hit)
+                    }
+                    .listStyle(.plain)
+                }
+            }
+        case .failed(let action, let message):
+            ContentUnavailableView {
+                Label(action == .rebuild ? "검색 색인을 다시 만들지 못했습니다" : "회의 이력을 검색하지 못했습니다",
+                      systemImage: "exclamationmark.circle")
+            } description: {
+                Text(message)
+            } actions: {
+                Button("다시 시도") { start(action) }
+            }
+        }
+    }
+
+    private var searchPrompt: some View {
+        ContentUnavailableView("검색어를 입력하세요", systemImage: "magnifyingglass")
+    }
+
+    private func resultRow(_ hit: MeetingHistorySearchHit) -> some View {
+        NavigationLink {
+            ArchivedMeetingView(
+                entry: hit.entry,
+                paragraphDestination: hit.paragraphID.map { .init(id: $0, field: hit.field) }
+            )
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(hit.field == .title ? hit.text : hit.entry.title).font(.headline)
+                Text("\(hit.field.label) · \(historyDate(hit.entry.savedAt))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if hit.field != .title {
+                    Text(hit.text).lineLimit(nil)
+                }
+            }
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .padding(.vertical, 4)
+        }
+        .accessibilityHint("저장된 회의 사본 보기")
+    }
+
+    private func changeQuery(_ value: String) {
+        let previousTerm = term
+        query = value
+        if term != previousTerm { resetSearch() }
+    }
+
+    private func resetSearch() {
+        requestTask?.cancel()
+        requestTask = nil
+        status = .idle
+    }
+
+    private func start(_ action: Action) {
+        let term = term
+        guard !isRebuilding, action == .rebuild || (!term.isEmpty && requestTask == nil) else { return }
+        requestTask?.cancel()
+        searchFocused = false
+        status = .running(action)
+        requestTask = Task {
+            guard !Task.isCancelled else { return }
+            var step = action
+            do {
+                if action == .rebuild {
+                    try await MeetingHistoryStore.local.rebuildSearchIndex()
+                    guard !Task.isCancelled else { return }
+                    step = .search
+                }
+                let hits = term.isEmpty ? [] : try await MeetingHistoryStore.local.search(term)
+                guard !Task.isCancelled else { return }
+                status = .results(hits, indexRebuilt: action == .rebuild)
+            } catch {
+                guard !Task.isCancelled else { return }
+                status = .failed(step, error.localizedDescription)
+            }
+            requestTask = nil
+        }
+    }
+}
+
 private struct MeetingHistoryRenameView: View {
     @Environment(\.dismiss) private var dismiss
     @FocusState private var titleFocused: Bool
@@ -286,10 +448,21 @@ private struct MeetingHistoryRenameView: View {
 }
 
 private struct ArchivedMeetingView: View {
+    struct ParagraphDestination {
+        let id: UUID
+        let field: MeetingHistorySearchHit.Field
+    }
+
     let entry: MeetingHistoryEntry
+    let paragraphDestination: ParagraphDestination?
     @State private var archive = Archive.loading
 
     private enum Archive { case loading, loaded(SavedMeeting), failed(String) }
+
+    init(entry: MeetingHistoryEntry, paragraphDestination: ParagraphDestination? = nil) {
+        self.entry = entry
+        self.paragraphDestination = paragraphDestination
+    }
 
     private var currentTitle: String {
         if case .loaded(let meeting) = archive { meeting.entry.title } else { entry.title }
@@ -301,7 +474,7 @@ private struct ArchivedMeetingView: View {
             case .loading:
                 ProgressView("회의 기록을 불러오는 중…")
             case .loaded(let meeting):
-                ArchivedMeetingContent(meeting: meeting)
+                ArchivedMeetingContent(meeting: meeting, paragraphDestination: paragraphDestination)
             case .failed(let message):
                 ContentUnavailableView {
                     Label("회의 기록을 열지 못했습니다", systemImage: "exclamationmark.circle")
@@ -333,6 +506,7 @@ private struct ArchivedMeetingView: View {
 
 private struct ArchivedMeetingContent: View {
     let meeting: SavedMeeting
+    let paragraphDestination: ArchivedMeetingView.ParagraphDestination?
 
     var body: some View {
         let snapshot = meeting.snapshot
@@ -341,43 +515,54 @@ private struct ArchivedMeetingContent: View {
         } else {
             [UUID: Int]()
         }
-        List {
-            Section("저장 정보") {
-                LabeledContent("저장 시각", value: historyDate(meeting.entry.savedAt))
-                Text("보기 전용 사본입니다. 현재 회의는 바뀌지 않습니다.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-            Section("전사") {
-                if snapshot.paragraphs.isEmpty {
-                    Text("저장된 전사 문단이 없습니다.").foregroundStyle(.secondary)
+        ScrollViewReader { scroll in
+            List {
+                Section("저장 정보") {
+                    LabeledContent("저장 시각", value: historyDate(meeting.entry.savedAt))
+                    Text("보기 전용 사본입니다. 현재 회의는 바뀌지 않습니다.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
                 }
-                ForEach(snapshot.paragraphs.enumerated(), id: \.element.id) { index, paragraph in
-                    paragraphRow(paragraph, ordinal: index + 1)
+                Section("전사") {
+                    if snapshot.paragraphs.isEmpty {
+                        Text("저장된 전사 문단이 없습니다.").foregroundStyle(.secondary)
+                    }
+                    ForEach(snapshot.paragraphs.enumerated(), id: \.element.id) { index, paragraph in
+                        paragraphRow(paragraph, ordinal: index + 1)
+                            .id(paragraph.id)
+                    }
+                }
+                if snapshot.notes.contains(where: { !$0.isWhitespace }) {
+                    Section("메모") { Text(snapshot.notes) }
+                }
+                draftSection(.summary, draft: snapshot.summary, ordinals: ordinals)
+                draftSection(.minutes, draft: snapshot.minutes, ordinals: ordinals)
+            }
+            .listStyle(.plain)
+            .textSelection(.enabled)
+            .task {
+                if let paragraphDestination {
+                    scroll.scrollTo(paragraphDestination.id, anchor: .top)
                 }
             }
-            if snapshot.notes.contains(where: { !$0.isWhitespace }) {
-                Section("메모") { Text(snapshot.notes) }
-            }
-            draftSection(.summary, draft: snapshot.summary, ordinals: ordinals)
-            draftSection(.minutes, draft: snapshot.minutes, ordinals: ordinals)
         }
-        .listStyle(.plain)
-        .textSelection(.enabled)
     }
 
     private func paragraphRow(_ paragraph: MeetingHistorySnapshot.Paragraph, ordinal: Int) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let field = paragraphDestination?.id == paragraph.id ? paragraphDestination?.field : nil
+        let corrected = paragraph.corrected.flatMap { $0 == paragraph.source ? nil : $0 }
+        let edited = paragraph.edited.flatMap { $0 == (paragraph.corrected ?? paragraph.source) ? nil : $0 }
+        return VStack(alignment: .leading, spacing: 8) {
             Text("문단 \(ordinal)").font(.headline)
-            transcriptText("원문", paragraph.source)
-            if let corrected = paragraph.corrected, corrected != paragraph.source {
-                transcriptText("교정본", corrected)
+            transcriptText("원문", paragraph.source, highlighted: field == .source && corrected == nil && edited == nil)
+            if let corrected {
+                transcriptText("교정본", corrected, highlighted: field == .source && edited == nil)
             }
-            if let edited = paragraph.edited, edited != (paragraph.corrected ?? paragraph.source) {
-                transcriptText("편집본", edited)
+            if let edited {
+                transcriptText("편집본", edited, highlighted: field == .source)
             }
             if let translation = paragraph.translation {
-                transcriptText("번역", translation)
+                transcriptText("번역", translation, highlighted: field == .translation)
             }
             Text(paragraph.status.label).font(.caption).foregroundStyle(.secondary)
             if let status = paragraph.retranslation.label {
@@ -390,11 +575,19 @@ private struct ArchivedMeetingContent: View {
         .padding(.vertical, 4)
     }
 
-    private func transcriptText(_ label: String, _ value: String) -> some View {
+    private func transcriptText(_ label: String, _ value: String, highlighted: Bool) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(.caption).foregroundStyle(.secondary)
+            if highlighted {
+                Label("\(label) · 검색 일치", systemImage: "magnifyingglass")
+                    .font(.caption)
+                    .foregroundStyle(Color.accentColor)
+            } else {
+                Text(label).font(.caption).foregroundStyle(.secondary)
+            }
             Text(value)
         }
+        .padding(highlighted ? 6 : 0)
+        .background(highlighted ? Color.accentColor.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 6))
     }
 
     @ViewBuilder
