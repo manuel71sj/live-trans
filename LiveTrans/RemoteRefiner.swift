@@ -9,7 +9,7 @@ enum RemoteRefiner {
     private static let claudeMaxTokens = 16000
 
     nonisolated static func respond(instructions: String, prompt: String, settings: RefineSettings) async throws -> String {
-        let apiKey = readAPIKey(for: settings.provider)
+        let apiKey = readAPIKey(for: settings.provider, baseURL: settings.baseURL)
         var options = GenerationOptions()
         let model: any LanguageModel
         switch settings.provider {
@@ -20,7 +20,7 @@ enum RemoteRefiner {
             model = OpenAILanguageModel(apiKey: apiKey, model: settings.model)
             options[custom: OpenAILanguageModel.self] = .init(reasoningEffort: .init(rawValue: settings.effort))
         case .local:
-            guard let url = URL(string: settings.baseURL) else { throw URLError(.badURL) }
+            guard let url = localServerURL(settings.baseURL) else { throw URLError(.badURL) }
             model = OpenAILanguageModel(baseURL: url, apiKey: apiKey, model: settings.model)
             options[custom: OpenAILanguageModel.self] = .init(reasoningEffort: .init(rawValue: settings.effort))
         case .claude:

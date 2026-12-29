@@ -20,7 +20,7 @@ struct ContentView: View {
     @State private var downloadConfiguration: TranslationSession.Configuration?
     @State private var scrollPosition = ScrollPosition(idType: UUID.self, edge: .bottom)
     @State private var showsMeetingSearch = false
-    @State private var searchDestination: UUID?
+    @State private var paragraphDestination: UUID?
     @State private var selectedBlock: UUID?
     @State private var meetingEditor: MeetingEditor?
     /// 폭이 stackedBelowWidth보다 좁으면 원문 위·번역 아래로 쌓는다.
@@ -46,10 +46,11 @@ struct ContentView: View {
     private enum MeetingEditor: Identifiable {
         case notes(UUID)
         case paragraph(UUID)
+        case drafts(UUID)
 
         var id: UUID {
             switch self {
-            case .notes(let id), .paragraph(let id): id
+            case .notes(let id), .paragraph(let id), .drafts(let id): id
             }
         }
     }
@@ -129,6 +130,13 @@ struct ContentView: View {
                 }
                 .disabled(model.sessionID == nil)
                 Button {
+                    if let id = model.sessionID { meetingEditor = .drafts(id) }
+                } label: {
+                    Label("요약·회의록", systemImage: "doc.text")
+                        .labelStyle(.iconOnly)
+                }
+                .disabled(model.sessionID == nil)
+                Button {
                     #if os(macOS)
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(allSourceText, forType: .string)
@@ -165,15 +173,20 @@ struct ContentView: View {
             }
         }
         .toolbar(removing: .title)
-        .sheet(isPresented: $showsMeetingSearch, onDismiss: revealSearchDestination) {
+        .sheet(isPresented: $showsMeetingSearch, onDismiss: revealParagraphDestination) {
             MeetingSearchView(model: model) { id in
-                searchDestination = id
+                paragraphDestination = id
                 showsMeetingSearch = false
             }
             .id(model.sessionID)
         }
-        .sheet(item: $meetingEditor) { editor in
+        .sheet(item: $meetingEditor, onDismiss: revealParagraphDestination) { editor in
             switch editor {
+            case .drafts:
+                MeetingDraftView(model: model) { id in
+                    paragraphDestination = id
+                    meetingEditor = nil
+                }
             case .notes(let id):
                 MeetingTextEditor(title: "회의 메모", text: model.notes, onSave: { text in
                     model.saveNotes(text, session: id)
@@ -191,7 +204,7 @@ struct ContentView: View {
         }
         .onChange(of: model.sessionID) {
             selectedBlock = nil
-            searchDestination = nil
+            paragraphDestination = nil
             meetingEditor = nil
         }
         #if os(iOS)
@@ -453,9 +466,9 @@ struct ContentView: View {
         }
     }
 
-    private func revealSearchDestination() {
-        guard let id = searchDestination else { return }
-        searchDestination = nil
+    private func revealParagraphDestination() {
+        guard let id = paragraphDestination else { return }
+        paragraphDestination = nil
         selectedBlock = id
         scrollPosition.scrollTo(id: id, anchor: .top)
     }

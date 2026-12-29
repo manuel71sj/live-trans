@@ -69,6 +69,8 @@ final class SessionModel {
     private(set) var sessionID: UUID?
     private(set) var blocks: [Block] = []
     private(set) var notes = ""
+    private(set) var meetingDrafts: [MeetingDraft.Kind: MeetingDraft] = [:]
+    private(set) var meetingProposals: [MeetingDraft.Kind: MeetingDraft] = [:]
     var canEditTranscript: Bool { sessionID != nil && !isRunning && !isBusy }
     private var pendingTranslations = 0
     var isFinalizingTranslations: Bool { !isRunning && pendingTranslations > 0 }
@@ -77,6 +79,20 @@ final class SessionModel {
     func snapshot() -> Snapshot? {
         guard let sessionID, let targetLanguage else { return nil }
         return Snapshot(id: sessionID, targetLanguage: targetLanguage, blocks: blocks, notes: notes)
+    }
+
+    func saveMeetingDraft(_ draft: MeetingDraft, kind: MeetingDraft.Kind, session: UUID, proposal: Bool) {
+        guard sessionID == session else { return }
+        if proposal {
+            meetingProposals[kind] = draft
+        } else {
+            meetingDrafts[kind] = draft
+        }
+    }
+
+    func adoptMeetingProposal(kind: MeetingDraft.Kind, session: UUID) {
+        guard sessionID == session, let proposal = meetingProposals.removeValue(forKey: kind) else { return }
+        meetingDrafts[kind] = proposal
     }
 
     func saveNotes(_ text: String, session id: UUID) {
@@ -186,6 +202,8 @@ final class SessionModel {
                 sessionID = UUID()
                 blocks = []
                 notes = ""
+                meetingDrafts = [:]
+                meetingProposals = [:]
                 captureEnd = .zero
             }
             self.locale = locale

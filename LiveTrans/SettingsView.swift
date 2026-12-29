@@ -42,6 +42,12 @@ struct LLMSettingsKeys: Sendable {
         claudeModel: "correctClaudeModel", claudeEffort: "correctClaudeEffort",
         localBaseURL: "correctLocalBaseURL", localModel: "correctLocalModel", localEffort: "correctLocalEffort"
     )
+    static let meeting = LLMSettingsKeys(
+        provider: "meetingModelProvider",
+        openAIModel: "meetingOpenAIModel", openAIEffort: "meetingOpenAIEffort",
+        claudeModel: "meetingClaudeModel", claudeEffort: "meetingClaudeEffort",
+        localBaseURL: "meetingLocalBaseURL", localModel: "meetingLocalModel", localEffort: "meetingLocalEffort"
+    )
 }
 
 enum RefineProvider: String, CaseIterable {
@@ -82,23 +88,43 @@ struct RefineSettings: Sendable {
 }
 
 extension Notification.Name {
-    /// 키체인의 API 키가 바뀌었다. 같은 제공자를 보이는 다른 설정 구획이 키를 다시 읽는다.
+    /// 같은 키체인 계정을 보이는 다른 설정 구획이 키를 다시 읽는다.
     static let apiKeyChanged = Notification.Name("apiKeyChanged")
 }
 
-/// API 키는 로그인 키체인에 제공자별로 둔다. 서명이 ad-hoc이라 데이터 보호 키체인은 쓰지 않는다.
+/// API 키는 로그인 키체인에 둔다. 로컬 서버는 Base URL마다 분리하고 기존 공용 키는 재사용하지 않는다.
 private let keychainService = "kr.manuel71.LiveTrans"
 
-private func keychainQuery(_ provider: RefineProvider) -> [String: Any] {
+nonisolated func localServerURL(_ baseURL: String) -> URL? {
+    guard var components = URLComponents(string: baseURL.trimmingCharacters(in: .whitespacesAndNewlines)),
+          let scheme = components.scheme?.lowercased(), scheme == "https" || scheme == "http",
+          let host = components.host?.lowercased(), !host.isEmpty,
+          components.user == nil, components.password == nil, components.query == nil, components.fragment == nil
+    else { return nil }
+    components.scheme = scheme
+    components.host = host
+    return components.url
+}
+
+private nonisolated func apiKeyAccount(for provider: RefineProvider, baseURL: String) -> String? {
+    switch provider {
+    case .onDevice: nil
+    case .local: localServerURL(baseURL).map { "local:\($0.absoluteString)" }
+    case .openAI, .claude: provider.rawValue
+    }
+}
+
+private nonisolated func keychainQuery(_ account: String) -> [String: Any] {
     [
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrService as String: keychainService,
-        kSecAttrAccount as String: provider.rawValue,
+        kSecAttrAccount as String: account,
     ]
 }
 
-nonisolated func readAPIKey(for provider: RefineProvider) -> String {
-    var query = keychainQuery(provider)
+nonisolated func readAPIKey(for provider: RefineProvider, baseURL: String) -> String {
+    guard let account = apiKeyAccount(for: provider, baseURL: baseURL) else { return "" }
+    var query = keychainQuery(account)
     query[kSecReturnData as String] = true
     query[kSecMatchLimit as String] = kSecMatchLimitOne
     var item: CFTypeRef?
@@ -107,26 +133,29 @@ nonisolated func readAPIKey(for provider: RefineProvider) -> String {
 }
 
 /// 갱신하고, 항목이 없을 때만 추가한다. 지운 뒤 추가하면 추가가 실패할 때 기존 키를 잃는다.
-nonisolated func writeAPIKey(_ key: String, for provider: RefineProvider) {
+private nonisolated func writeAPIKey(_ key: String, account: String) -> OSStatus {
     let data = Data(key.utf8)
-    let status = SecItemUpdate(keychainQuery(provider) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+    let query = keychainQuery(account)
+    let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
     if status == errSecItemNotFound {
-        var attributes = keychainQuery(provider)
+        var attributes = query
         attributes[kSecValueData as String] = data
-        SecItemAdd(attributes as CFDictionary, nil)
+        return SecItemAdd(attributes as CFDictionary, nil)
     }
+    return status
 }
 
 /// 제공자의 모델 목록 API(GET <base>/models)에서 모델 id를 받아 온다.
-nonisolated func fetchModelIDs(provider: RefineProvider, baseURL: String, apiKey: String) async throws -> [String] {
-    let base: String
+nonisolated func fetchModelIDs(provider: RefineProvider, baseURL: String) async throws -> [String] {
+    let base: URL?
     switch provider {
     case .onDevice: return []
-    case .openAI: base = "https://api.openai.com/v1"
-    case .claude: base = "https://api.anthropic.com/v1"
-    case .local: base = baseURL
+    case .openAI: base = URL(string: "https://api.openai.com/v1")
+    case .claude: base = URL(string: "https://api.anthropic.com/v1")
+    case .local: base = localServerURL(baseURL)
     }
-    guard var url = URL(string: base)?.appending(path: "models") else { throw URLError(.badURL) }
+    guard var url = base?.appending(path: "models") else { throw URLError(.badURL) }
+    let apiKey = readAPIKey(for: provider, baseURL: baseURL)
     // Claude는 한 번에 20개만 주므로 최대치로 받는다.
     if provider == .claude { url.append(queryItems: [URLQueryItem(name: "limit", value: "1000")]) }
     var request = URLRequest(url: url)
@@ -234,6 +263,11 @@ struct SettingsView: View {
             Section("용어집") {
                 Button("용어집 편집…") { showsGlossary = true }
             }
+            Section("회의 작업용 모델") {
+                LLMSettingsFields(keys: .meeting)
+                Text("전사 보정·후보정의 제공자와 별도로 설정합니다. 외부 모델은 요청할 때마다 전송 범위를 확인합니다.")
+                    .foregroundStyle(.secondary)
+            }
         }
         .formStyle(.grouped)
         .sheet(isPresented: $showsGlossary) {
@@ -315,6 +349,8 @@ private struct LLMSettingsFields: View {
     @AppStorage private var localModel: String
     @AppStorage private var localEffort: String
     @State private var apiKey = ""
+    @State private var loadedAccount: String?
+    @State private var keySaveError: String?
     /// 고른 제공자의 API에서 받아 온 모델 id. 비어 있으면 모델을 직접 입력한다.
     @State private var models: [String] = []
 
@@ -345,6 +381,26 @@ private struct LLMSettingsFields: View {
         case .openAI: $openAIEffort
         case .claude: $claudeEffort
         case .local: $localEffort
+        }
+    }
+
+    private var account: String? { apiKeyAccount(for: provider, baseURL: localBaseURL) }
+
+    private var keyEntry: Binding<String> {
+        let scope = account
+        return Binding {
+            loadedAccount == scope ? apiKey : ""
+        } set: { value in
+            guard let scope, account == scope else { return }
+            loadedAccount = scope
+            apiKey = value
+            let result = writeAPIKey(value, account: scope)
+            guard result == errSecSuccess else {
+                keySaveError = "API 키를 키체인에 저장하지 못했습니다. (\(result))"
+                return
+            }
+            keySaveError = nil
+            NotificationCenter.default.post(name: .apiKeyChanged, object: scope)
         }
     }
 
@@ -387,30 +443,36 @@ private struct LLMSettingsFields: View {
                     Text("medium").tag("medium")
                     Text("high").tag("high")
                 }
-                SecureField(provider == .local ? "API 키 (선택)" : "API 키", text: $apiKey)
+                SecureField(provider == .local ? "API 키 (선택)" : "API 키", text: keyEntry)
+                    .disabled(account == nil)
+                if let keySaveError { Text(keySaveError).foregroundStyle(.red) }
+                if provider == .local {
+                    Text("키는 입력한 Base URL에만 적용됩니다. 이전 공용 로컬 키는 다시 입력하세요.")
+                        .foregroundStyle(.secondary)
+                }
             }
         }
-        // 제공자를 바꾸면 그 제공자의 키를 다시 읽는다.
-        .task(id: provider) {
-            if provider != .onDevice { apiKey = readAPIKey(for: provider) }
+        .task(id: account) {
+            loadedAccount = account
+            keySaveError = nil
+            apiKey = readAPIKey(for: provider, baseURL: localBaseURL)
         }
-        // 제공자·주소·키가 바뀌면 모델 목록을 다시 받는다. 받지 못하면 직접 입력 칸이 남는다.
-        // 잠깐 기다렸다 보내므로, 키를 입력하는 도중의 값이나 제공자를 바꾼 직후의 이전 제공자 키는 나가지 않는다.
+        // 입력 도중 기다린 뒤, 실제 조회 주소에 연결된 키만 키체인에서 읽는다.
         .task(id: [provider.rawValue, localBaseURL, apiKey]) {
             models = []
-            guard provider != .onDevice else { return }
+            guard account != nil else { return }
             try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled else { return }
-            models = (try? await fetchModelIDs(provider: provider, baseURL: localBaseURL, apiKey: apiKey)) ?? []
+            let results = try? await fetchModelIDs(provider: provider, baseURL: localBaseURL)
+            guard !Task.isCancelled else { return }
+            models = results ?? []
         }
-        .onChange(of: apiKey) {
-            guard provider != .onDevice, apiKey != readAPIKey(for: provider) else { return }
-            writeAPIKey(apiKey, for: provider)
-            NotificationCenter.default.post(name: .apiKeyChanged, object: nil)
-        }
-        // 키는 제공자별로 하나라, 다른 구획에서 같은 제공자의 키를 바꾸면 여기 칸도 따라간다.
-        .onReceive(NotificationCenter.default.publisher(for: .apiKeyChanged)) { _ in
-            if provider != .onDevice { apiKey = readAPIKey(for: provider) }
+        .onReceive(NotificationCenter.default.publisher(for: .apiKeyChanged)) { notification in
+            if let changed = notification.object as? String, changed == account {
+                loadedAccount = changed
+                keySaveError = nil
+                apiKey = readAPIKey(for: provider, baseURL: localBaseURL)
+            }
         }
     }
 }
