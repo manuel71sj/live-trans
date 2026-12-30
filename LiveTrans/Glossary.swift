@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 struct GlossaryEntry: Codable, Identifiable, Sendable {
     var id = UUID()
@@ -27,13 +28,31 @@ enum Glossary {
         let preferred: String
     }
 
+    private struct Cache {
+        var lastData: Data?
+        var entries: [GlossaryEntry] = []
+        var regexes: [String: NSRegularExpression] = [:]
+    }
+
+    private static let cache = Mutex(Cache())
+    private static let particles = "에서는|에서도|에게서|으로부터|로부터|으로서|로서|으로는|에서|에게|한테|께서|까지|부터|으로|처럼|만큼|하고|이랑|에는|에도|은|는|이|가|을|를|의|와|과|에|께|로|도|만|랑"
+    private static let copula = "입니다|이에요|예요|이었다|였다|이고|이고요|이라고|라고|이라는|라는"
+    private static let nonASCIILatinTokenRegex = try? NSRegularExpression(pattern: #"^[\p{Latin}\p{N}]\p{M}*$"#)
+
     static func entries(from data: Data) -> [GlossaryEntry] {
         (try? JSONDecoder().decode([GlossaryEntry].self, from: data)) ?? []
     }
 
     static func currentEntries() -> [GlossaryEntry] {
         guard let data = UserDefaults.standard.data(forKey: storageKey) else { return [] }
-        return entries(from: data)
+        return cache.withLock { state in
+            if state.lastData == data { return state.entries }
+            let decoded = entries(from: data)
+            state.lastData = data
+            state.entries = decoded
+            state.regexes.removeAll()
+            return decoded
+        }
     }
 
     /// 현재 문단에서 실제로 찾은 표기와 이 보정 단계에 필요한 값만 요청에 넣는다.
@@ -74,13 +93,16 @@ enum Glossary {
         if let last = spelling.last {
             if isLatinToken(last) { pattern += "(?![\\p{Latin}\\p{N}_])" }
             if isHangul(last) {
-                let particles = "에서는|에서도|에게서|으로부터|로부터|으로서|로서|으로는|에서|에게|한테|께서|까지|부터|으로|처럼|만큼|하고|이랑|에는|에도|은|는|이|가|을|를|의|와|과|에|께|로|도|만|랑"
-                let copula = "입니다|이에요|예요|이었다|였다|이고|이고요|이라고|라고|이라는|라는"
                 pattern += "(?=(?:\(particles)|\(copula))?(?!\\p{Hangul}))"
             }
             if isKatakana(last) { pattern += "(?![\\p{Katakana}ー])" }
         }
-        let expression = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive)
+        let expression: NSRegularExpression? = cache.withLock { state in
+            if let cached = state.regexes[pattern] { return cached }
+            guard let compiled = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else { return nil }
+            state.regexes[pattern] = compiled
+            return compiled
+        }
         return texts.contains { text in
             expression?.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
         }
@@ -96,6 +118,7 @@ enum Glossary {
 
     private static func isLatinToken(_ character: Character) -> Bool {
         if character.isASCII { return character.isLetter || character.isNumber || character == "_" }
-        return String(character).range(of: #"^[\p{Latin}\p{N}]\p{M}*$"#, options: .regularExpression) != nil
+        let value = String(character)
+        return nonASCIILatinTokenRegex?.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)) != nil
     }
 }

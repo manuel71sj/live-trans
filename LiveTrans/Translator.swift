@@ -14,6 +14,29 @@ enum Translator {
         return try await session.translate(text).targetText
     }
 
+    @concurrent
+    nonisolated static func translateSequentially(
+        _ texts: [String],
+        from source: Locale.Language,
+        to target: Locale.Language,
+        onEach: @MainActor @Sendable (Int, Result<String, any Error>) -> Void
+    ) async {
+        let session = TranslationSession(installedSource: source, target: target)
+        for (offset, text) in texts.enumerated() {
+            guard !Task.isCancelled else { return }
+            let outcome: Result<String, any Error>
+            do {
+                outcome = .success(try await session.translate(text).targetText)
+            } catch {
+                guard !Task.isCancelled else { return }
+                outcome = .failure(error)
+            }
+            await onEach(offset, outcome)
+        }
+    }
+
+    private static let englishLocale = Locale(identifier: "en")
+
     /// 보정본이 직전 묶음 번역을 다시 내놓았을 때 던진다. 호출부는 1차 번역을 유지한다.
     struct CopiedContextError: Error {}
 
@@ -29,8 +52,7 @@ enum Translator {
         glossary: [GlossaryEntry],
         settings: RefineSettings
     ) async throws -> String {
-        let english = Locale(identifier: "en")
-        let targetName = english.localizedString(forIdentifier: target.minimalIdentifier) ?? target.minimalIdentifier
+        let targetName = Self.englishLocale.localizedString(forIdentifier: target.minimalIdentifier) ?? target.minimalIdentifier
         let guidance = Glossary.guidance(glossary, stage: .translation, in: source, draft)
         var instructions = """
             You are a professional interpreter post-editing machine translations of live meeting speech.
@@ -81,8 +103,7 @@ enum Translator {
         glossary: [GlossaryEntry],
         settings: RefineSettings
     ) async throws -> String {
-        let english = Locale(identifier: "en")
-        let languageName = english.localizedString(forIdentifier: language.minimalIdentifier) ?? language.minimalIdentifier
+        let languageName = Self.englishLocale.localizedString(forIdentifier: language.minimalIdentifier) ?? language.minimalIdentifier
         let guidance = Glossary.guidance(glossary, stage: .transcription, in: source)
         var instructions = """
             You correct automatic speech recognition transcripts of live meeting speech in \(languageName).
@@ -130,13 +151,21 @@ enum Translator {
         return response.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private struct Bigram: Hashable {
+        let first: Character
+        let second: Character
+    }
+
     /// 글자 2-gram Dice 계수 (0~1). 두 문장이 거의 같으면 1에 가깝다.
     nonisolated static func similarity(_ a: String, _ b: String) -> Double {
-        func bigrams(_ s: String) -> [String: Int] {
-            let chars = Array(s.filter { !$0.isWhitespace })
-            var counts: [String: Int] = [:]
-            for i in chars.indices.dropLast() {
-                counts[String(chars[i...i + 1]), default: 0] += 1
+        func bigrams(_ s: String) -> [Bigram: Int] {
+            var counts: [Bigram: Int] = [:]
+            var previous: Character?
+            for character in s where !character.isWhitespace {
+                if let previous {
+                    counts[Bigram(first: previous, second: character), default: 0] += 1
+                }
+                previous = character
             }
             return counts
         }

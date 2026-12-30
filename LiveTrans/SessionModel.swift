@@ -213,10 +213,57 @@ final class SessionModel {
         let id = UUID()
         sessionID = id
         targetLanguage = target
+        let isOriginal = source.languageCode == target.languageCode
         blocks.reserveCapacity(paragraphs.underestimatedCount)
+        var items: [(id: UUID, text: String)] = []
+        if !isOriginal {
+            items.reserveCapacity(paragraphs.underestimatedCount)
+        }
         for paragraph in paragraphs {
-            appendBlock(paragraph.text, range: paragraph.range, language: source,
-                        targetLanguage: target, sessionID: id, fromSpeech: false)
+            let start = paragraph.range.start
+            let block = Block(
+                language: source,
+                range: paragraph.range,
+                source: paragraph.text,
+                stage: isOriginal ? .original : .translating,
+                channel: nil
+            )
+            let position = blocks.last.map { start < $0.range.start } == true
+                ? blocks.firstIndex { start < $0.range.start } ?? blocks.endIndex : blocks.endIndex
+            blocks.insert(block, at: position)
+            if !isOriginal {
+                items.append((id: block.id, text: paragraph.text))
+            }
+        }
+        guard !isOriginal, !items.isEmpty else { return }
+        pendingTranslations = items.count
+        let texts = items.map(\.text)
+        translationTask = Task<String?, Never> {
+            defer { if self.sessionID == id { pendingTranslations = 0 } }
+            await Translator.translateSequentially(texts, from: source, to: target) { [weak self] offset, outcome in
+                guard let self, self.sessionID == id, !Task.isCancelled else { return }
+                let item = items[offset]
+                pendingTranslations -= 1
+                let index: Int? = if blocks.indices.contains(offset), blocks[offset].id == item.id {
+                    offset
+                } else {
+                    blocks.firstIndex { $0.id == item.id }
+                }
+                guard let index else { return }
+                switch outcome {
+                case .success(let draft):
+                    blocks[index].draft = draft
+                    if blocks[index].stage != .retranslated {
+                        blocks[index].translatedSource = item.text
+                        blocks[index].stage = .draft
+                    }
+                case .failure(let error):
+                    if blocks[index].stage != .retranslated {
+                        blocks[index].stage = .failed(error.localizedDescription)
+                    }
+                }
+            }
+            return nil
         }
     }
 
