@@ -36,10 +36,10 @@ enum MeetingMarkdownExport {
             case .summary, .minutes:
                 let kind: MeetingDraft.Kind = part == .summary ? .summary : .minutes
                 guard let draft = drafts[kind], !draft.items.isEmpty else { continue }
+                let itemsBySection = Dictionary(grouping: draft.items, by: \.section)
                 markdown += "\n## \(part.title)\n"
                 for section in kind.sections {
-                    let items = draft.items.filter { $0.section == section }
-                    guard !items.isEmpty else { continue }
+                    guard let items = itemsBySection[section], !items.isEmpty else { continue }
                     if kind == .minutes { markdown += "\n### \(section.label)\n" }
                     for item in items {
                         markdown += "\n\(quote(item.text))\n"
@@ -104,11 +104,13 @@ enum MeetingMarkdownExport {
             .map { "> \(escape($0))" }.joined(separator: "  \n")
     }
 
+    private static let markdownPunctuation: Set<Character> = ["\\", "`", "*", "_", "{", "}", "[", "]", "<", ">", "(", ")", "#", "+", "-", ".", "!", "|", "~", "&", "="]
+
     private static func escape(_ text: some StringProtocol) -> String {
-        let punctuation: Set<Character> = ["\\", "`", "*", "_", "{", "}", "[", "]", "<", ">", "(", ")", "#", "+", "-", ".", "!", "|", "~", "&", "="]
         var escaped = ""
+        escaped.reserveCapacity(text.utf8.count)
         for character in text {
-            if punctuation.contains(character) { escaped.append("\\") }
+            if markdownPunctuation.contains(character) { escaped.append("\\") }
             if !character.isNewline { escaped.append(character) }
             else { escaped.append(" ") }
         }

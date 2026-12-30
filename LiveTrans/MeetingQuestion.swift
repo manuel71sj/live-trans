@@ -73,7 +73,7 @@ enum MeetingQuestion {
                 // IT/WHO 같은 약어를 it/who와 구별한다.
                 guard original == "IT" || original == "WHO" else { return true }
                 key = String(original)
-            } else if let ending = koreanEndings.first(where: { key.hasSuffix($0) }) {
+            } else if let last = key.last, last.unicodeScalars.allSatisfy({ (0x1100...0x11FF).contains($0.value) || (0xAC00...0xD7A3).contains($0.value) }), let ending = koreanEndings.first(where: { key.hasSuffix($0) }) {
                 let stem = key.dropLast(ending.count)
                 if stem.count >= 2 { key = String(stem) }
                 if stopWords.contains(key) { return true }
