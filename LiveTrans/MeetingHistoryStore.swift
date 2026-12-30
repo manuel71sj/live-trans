@@ -28,8 +28,10 @@ struct MeetingHistorySearchHit: Identifiable, Equatable, Sendable {
     let text: String
 }
 
+private let searchFoldingLocale = Locale(identifier: "en_US_POSIX")
+
 private func normalizedSearchText(_ text: String) -> String {
-    var folded = text.folding(options: [.caseInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+    var folded = text.folding(options: [.caseInsensitive, .widthInsensitive], locale: searchFoldingLocale)
     folded.unicodeScalars.removeAll { $0.properties.isWhitespace }
     return folded.precomposedStringWithCanonicalMapping
 }
@@ -44,9 +46,16 @@ actor MeetingHistoryStore {
         .appending(path: "LiveTrans/MeetingHistory/meetings.sqlite3"))
 
     private let databaseURL: URL
+    private var handle: OpaquePointer?
+    private let encoder = JSONEncoder()
+    private let decoder = JSONDecoder()
 
     init(databaseURL: URL) {
         self.databaseURL = databaseURL
+    }
+
+    isolated deinit {
+        if let handle { sqlite3_close(handle) }
     }
 
     func list() throws -> [MeetingHistoryEntry] {
@@ -109,7 +118,7 @@ actor MeetingHistoryStore {
     }
 
     func save(_ snapshot: MeetingHistorySnapshot, title: String) throws -> MeetingHistoryEntry {
-        let payload = try JSONEncoder().encode(snapshot)
+        let payload = try encoder.encode(snapshot)
         let entry = MeetingHistoryEntry(id: UUID(), title: title, savedAt: Date())
         try withArchive(writing: true) { db, version in
             try payload.withUnsafeBytes { bytes in
@@ -231,7 +240,17 @@ actor MeetingHistoryStore {
         }
     }
 
-    private func withArchive<T>(writing: Bool = false, _ body: (HistoryDatabase, Int64) throws -> T) throws -> T {
+    private func closeConnection() {
+        if let handle {
+            sqlite3_close(handle)
+            self.handle = nil
+        }
+    }
+
+    private func openDatabase() throws -> HistoryDatabase {
+        if let handle {
+            return HistoryDatabase(handle: handle, encoder: encoder, decoder: decoder)
+        }
         let directory = databaseURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         #if os(iOS)
@@ -243,22 +262,52 @@ actor MeetingHistoryStore {
             try excluded.setResourceValues(values)
         }
         #endif
-        var handle: OpaquePointer?
-        let result = sqlite3_open_v2(databaseURL.path, &handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil)
-        // Every statement is scoped below. Closing also rolls back any uncommitted transaction.
-        defer { sqlite3_close(handle) }
-        guard result == SQLITE_OK, let handle else { throw HistoryError.sqlite(String(cString: sqlite3_errmsg(handle))) }
-        let db = HistoryDatabase(handle: handle)
-        try db.execute("PRAGMA foreign_keys = ON")
-        try db.execute(writing ? "BEGIN IMMEDIATE" : "BEGIN")
-        let value = try body(db, db.prepareArchive())
-        try db.execute("COMMIT")
-        return value
+        var newHandle: OpaquePointer?
+        let result = sqlite3_open_v2(databaseURL.path, &newHandle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil)
+        guard result == SQLITE_OK, let opened = newHandle else {
+            let message = String(cString: sqlite3_errmsg(newHandle))
+            sqlite3_close(newHandle)
+            throw HistoryError.sqlite(message)
+        }
+        let db = HistoryDatabase(handle: opened, encoder: encoder, decoder: decoder)
+        do {
+            try db.execute("PRAGMA foreign_keys = ON")
+        } catch {
+            sqlite3_close(opened)
+            throw error
+        }
+        self.handle = opened
+        return db
+    }
+
+    private func withArchive<T>(writing: Bool = false, _ body: (HistoryDatabase, Int64) throws -> T) throws -> T {
+        let db = try openDatabase()
+        do {
+            try db.execute(writing ? "BEGIN IMMEDIATE" : "BEGIN")
+            let value = try body(db, db.prepareArchive())
+            try db.execute("COMMIT")
+            return value
+        } catch {
+            if sqlite3_get_autocommit(db.handle) == 0 {
+                if (try? db.execute("ROLLBACK")) == nil || sqlite3_get_autocommit(db.handle) == 0 {
+                    closeConnection()
+                }
+            }
+            switch error {
+            case HistoryError.sqlite, HistoryError.unsupportedVersion, HistoryError.unrecognizedDatabase:
+                closeConnection()
+            default:
+                break
+            }
+            throw error
+        }
     }
 }
 
 private struct HistoryDatabase {
     let handle: OpaquePointer
+    let encoder: JSONEncoder
+    let decoder: JSONDecoder
     static let selectMeeting = "SELECT id, title, saved_at, snapshot FROM meetings WHERE id = ?"
 
     func load(_ id: UUID) throws -> SavedMeeting? {
@@ -266,7 +315,7 @@ private struct HistoryDatabase {
     }
 
     func writeSnapshot(_ meeting: SavedMeeting) throws {
-        let payload = try JSONEncoder().encode(meeting.snapshot)
+        let payload = try encoder.encode(meeting.snapshot)
         try payload.withUnsafeBytes { bytes in
             try withStatement("UPDATE meetings SET snapshot = ? WHERE id = ?") { statement in
                 try check(sqlite3_bind_blob64(statement, 1, bytes.baseAddress, UInt64(bytes.count), nil))
@@ -476,7 +525,7 @@ private struct HistoryDatabase {
         guard sqlite3_column_type(statement, 3) == SQLITE_BLOB,
               let bytes = sqlite3_column_blob(statement, 3) else { throw HistoryError.invalidRecord }
         let payload = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 3)))
-        return SavedMeeting(entry: entry, snapshot: try JSONDecoder().decode(MeetingHistorySnapshot.self, from: payload))
+        return SavedMeeting(entry: entry, snapshot: try decoder.decode(MeetingHistorySnapshot.self, from: payload))
     }
 }
 

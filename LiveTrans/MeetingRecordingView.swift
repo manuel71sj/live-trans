@@ -341,8 +341,7 @@ struct MeetingRecordingPlayerView: View {
     private func loadRecording(autoplay: Bool) async {
         let store = MeetingRecordingStore.local
         do {
-            guard !playback.isUnavailable(recordingID), let entry = try await store.entry(id: recordingID),
-                  let url = try await store.audioURL(id: recordingID) else {
+            guard !playback.isUnavailable(recordingID), let (entry, url) = try await store.playable(id: recordingID) else {
                 guard !Task.isCancelled else { return }
                 status = .missing
                 return

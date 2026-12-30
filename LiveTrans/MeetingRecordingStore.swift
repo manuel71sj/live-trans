@@ -26,6 +26,8 @@ actor MeetingRecordingStore {
     private let directory: URL
     private let audioName = "audio.caf"
     private let manifestName = "manifest.json"
+    private let encoder = JSONEncoder()
+    private let decoder = JSONDecoder()
     private var needsRecovery = true
     private var finished: [UUID: (Pending, MeetingRecordingEntry)] = [:]
     private var adoptingTranscripts: Set<UUID> = []
@@ -93,7 +95,7 @@ actor MeetingRecordingStore {
             finished[entry.id] = (Pending(id: entry.id, audioURL: ready.appending(path: audioName)), entry)
         }
         let manifest = temporary.appending(path: manifestName)
-        try JSONEncoder().encode(entry).write(to: manifest, options: .atomic)
+        try encoder.encode(entry).write(to: manifest, options: .atomic)
         try moveExclusively(temporary, to: package(entry.id))
         finished.removeValue(forKey: entry.id)
     }
@@ -147,6 +149,11 @@ actor MeetingRecordingStore {
         return try recoverEntry(id: id, audio: audio)
     }
 
+    func playable(id: UUID) throws -> (entry: MeetingRecordingEntry, audioURL: URL)? {
+        guard let audio = try audioURL(id: id) else { return nil }
+        return (try recoverEntry(id: id, audio: audio), audio)
+    }
+
     private func recoverEntry(id: UUID, audio: URL) throws -> MeetingRecordingEntry {
         if let saved = try? readEntry(id: id, from: audio.deletingLastPathComponent()) { return saved }
         // 손상된 메타데이터 때문에 다른 항목을 숨기거나 이 파일을 삭제하지 못하게 하지 않는다.
@@ -196,7 +203,7 @@ actor MeetingRecordingStore {
 
     private func readEntry(id: UUID, from url: URL) throws -> MeetingRecordingEntry {
         let data = try Data(contentsOf: url.appending(path: manifestName))
-        guard let entry = try? JSONDecoder().decode(MeetingRecordingEntry.self, from: data),
+        guard let entry = try? decoder.decode(MeetingRecordingEntry.self, from: data),
               entry.id == id, entry.duration.isFinite, entry.duration > 0 else { throw StoreError.invalidRecording }
         return entry
     }

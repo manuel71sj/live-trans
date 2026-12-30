@@ -831,6 +831,8 @@ private struct ArchivedMeetingContent: View {
     }
 }
 
+private let historyDateFormat = Date.FormatStyle.dateTime.year().month().day().hour().minute().second().secondFraction(.fractional(3))
+
 func historyDate(_ date: Date) -> String {
-    date.formatted(.dateTime.year().month().day().hour().minute().second().secondFraction(.fractional(3)))
+    historyDateFormat.format(date)
 }
