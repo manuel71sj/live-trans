@@ -148,10 +148,12 @@ struct MeetingDraftView: View {
     }
 
     private func draftSections(_ draft: MeetingDraft, editor: Editor) -> some View {
-        ForEach(editor.kind.sections) { section in
+        let blockOrdinals = Dictionary(uniqueKeysWithValues: model.blocks.enumerated().lazy.map { ($0.element.id, $0.offset + 1) })
+        let itemsBySection = Dictionary(grouping: draft.items, by: \.section)
+        return ForEach(editor.kind.sections) { section in
             Section {
-                ForEach(draft.items.filter { $0.section == section }) { item in
-                    itemRow(item, editor: editor)
+                ForEach(itemsBySection[section] ?? []) { item in
+                    itemRow(item, editor: editor, blockOrdinals: blockOrdinals)
                 }
                 Button {
                     sheet = .item(ItemEdit(editor: editor, item: MeetingDraft.Item(section: section), isNew: true))
@@ -165,7 +167,7 @@ struct MeetingDraftView: View {
         }
     }
 
-    private func itemRow(_ item: MeetingDraft.Item, editor: Editor) -> some View {
+    private func itemRow(_ item: MeetingDraft.Item, editor: Editor, blockOrdinals: [UUID: Int]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Button {
                 sheet = .item(ItemEdit(editor: editor, item: item, isNew: false))
@@ -188,13 +190,13 @@ struct MeetingDraftView: View {
                 LabeledContent("기한", value: item.due.isEmpty ? "미확인" : item.due)
             }
             ForEach(item.references, id: \.self) { id in
-                if let index = model.blocks.firstIndex(where: { $0.id == id }) {
+                if let ordinal = blockOrdinals[id] {
                     Button {
                         guard model.sessionID == editor.session else { return }
                         generation = nil
                         openParagraph(id)
                     } label: {
-                        Label("근거 문단 \(index + 1)", systemImage: "text.quote")
+                        Label("근거 문단 \(ordinal)", systemImage: "text.quote")
                             .editorialTag(foreground: Palette.primary)
                     }
                     .buttonStyle(EditorialPressButtonStyle())

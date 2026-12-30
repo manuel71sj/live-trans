@@ -11,10 +11,15 @@ nonisolated final class MeetingRecordingWriter: @unchecked Sendable {
     private var file: ExtAudioFileRef?
     private let frames = Atomic<Int64>(0)
     private let firstError = Atomic<OSStatus>(noErr)
+    private let onFirstError: (@Sendable (OSStatus) -> Void)?
+
+    static func errorMessage(for status: OSStatus) -> String {
+        WriterError.write(status).localizedDescription
+    }
 
     var failure: String? {
         let code = firstError.load(ordering: .relaxed)
-        return code == noErr ? nil : WriterError.write(code).localizedDescription
+        return code == noErr ? nil : Self.errorMessage(for: code)
     }
 
     var duration: CMTime {
@@ -25,13 +30,14 @@ nonisolated final class MeetingRecordingWriter: @unchecked Sendable {
         return CMTime(seconds: Double(count) / format.sampleRate, preferredTimescale: 1_000_000_000)
     }
 
-    init(url: URL, format: AVAudioFormat) throws {
+    init(url: URL, format: AVAudioFormat, onFirstError: (@Sendable (OSStatus) -> Void)? = nil) throws {
         guard format.streamDescription.pointee.mFormatID == kAudioFormatLinearPCM,
               format.sampleRate.isFinite, format.sampleRate > 0, format.channelCount > 0 else {
             throw WriterError.open(kAudio_ParamError)
         }
         self.url = url
         self.format = format
+        self.onFirstError = onFirstError
         let bytesPerFrame = UInt32(MemoryLayout<Int16>.size) * format.channelCount
         var destination = AudioStreamBasicDescription(mSampleRate: format.sampleRate,
                                                       mFormatID: kAudioFormatLinearPCM,
@@ -58,8 +64,14 @@ nonisolated final class MeetingRecordingWriter: @unchecked Sendable {
         }
     }
 
+    private func recordError(_ status: OSStatus) {
+        if firstError.compareExchange(expected: noErr, desired: status, ordering: .relaxed).exchanged {
+            onFirstError?(status)
+        }
+    }
+
     func rejectInput() {
-        _ = firstError.compareExchange(expected: noErr, desired: kAudio_ParamError, ordering: .relaxed)
+        recordError(kAudio_ParamError)
     }
 
     func append(_ buffer: AVAudioPCMBuffer) {
@@ -67,14 +79,14 @@ nonisolated final class MeetingRecordingWriter: @unchecked Sendable {
         let count = buffer.frameLength
         guard count > 0 else { return }
         guard buffer.format == format else {
-            firstError.store(kAudio_ParamError, ordering: .relaxed)
+            recordError(kAudio_ParamError)
             return
         }
         let status = ExtAudioFileWriteAsync(file, count, buffer.audioBufferList)
         if status == noErr {
             frames.wrappingAdd(Int64(count), ordering: .relaxed)
         } else {
-            firstError.store(status, ordering: .relaxed)
+            recordError(status)
         }
     }
 

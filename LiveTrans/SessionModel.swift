@@ -86,7 +86,9 @@ final class SessionModel {
     private static let minFragmentSeconds = 5.0
 
     private(set) var sessionID: UUID?
-    private(set) var blocks: [Block] = []
+    private(set) var blocks: [Block] = [] {
+        didSet { syncCopyableSource() }
+    }
     private(set) var notes = ""
     private(set) var meetingDrafts: [MeetingDraft.Kind: MeetingDraft] = [:]
     private(set) var meetingProposals: [MeetingDraft.Kind: MeetingDraft] = [:]
@@ -94,7 +96,6 @@ final class SessionModel {
     private(set) var recordingFailure: String?
     private(set) var recordingAwaitingSave = false
     private var pendingRecording: MeetingRecordingStore.Pending?
-    private var recordingMonitor: Task<Void, Never>?
     var isRecordingMeeting: Bool { pendingRecording != nil && isRunning && recordingFailure == nil }
     var canEditTranscript: Bool { sessionID != nil && !isRunning && !isBusy }
     private var pendingTranslations = 0
@@ -160,11 +161,17 @@ final class SessionModel {
     }
 
     /// 아직 묶음으로 나가지 않은 확정 원문. 한 언어의 결과만 담는다.
-    var pending: [String] { segments[flushedCount...].map(\.text) }
+    var pending: [String] { segments.map(\.text) }
+    var hasPending: Bool { !segments.isEmpty }
+    private(set) var pendingText = ""
+    private(set) var showsLiveRow = false
+    private(set) var hasCopyableSource = false
     /// 한글이 든 보조 언어의 진행 중 텍스트가 있으면 그것을, 아니면 주 언어의 것을 보인다.
     var volatile: String { Self.containsHangul(secondaryVolatile) ? secondaryVolatile : primaryVolatile }
     private(set) var status = ""
-    private(set) var isRunning = false
+    private(set) var isRunning = false {
+        didSet { syncLiveVisibility() }
+    }
     private(set) var isBusy = false
     #if os(macOS)
     private(set) var runningApp: AppAudioTarget?
@@ -173,11 +180,16 @@ final class SessionModel {
     #endif
 
     private let transcriber = Transcriber()
-    /// 현재 입력에서 확정된 결과. 앞의 flushedCount개는 이미 블록으로 나갔다.
+    /// 아직 블록으로 나가지 않은 현재 문단의 확정 결과만 보관한다.
     private var segments: [Segment] = []
-    private var flushedCount = 0
-    private var primaryVolatile = ""
-    private var secondaryVolatile = ""
+    /// 보조 언어 모드에서 이미 블록으로 나간 보조 언어 구간(늦게 도착한 주 언어 중복 제거용).
+    private var flushedSecondaryRanges: [(range: CMTimeRange, confidence: Double)] = []
+    private var primaryVolatile = "" {
+        didSet { syncLiveVisibility() }
+    }
+    private var secondaryVolatile = "" {
+        didSet { syncLiveVisibility() }
+    }
     private var resultsTasks: [Task<Void, Never>] = []
     /// 앞 문단의 1차 번역. 값은 1차 번역이고, 실패하면 nil.
     private var translationTask: Task<String?, Never>?
@@ -186,8 +198,8 @@ final class SessionModel {
     /// 분석기를 교체해도 세션의 상대 시간은 앞선 입력에서 이어진다.
     private var captureOffset: CMTime = .zero
     private var captureEnd: CMTime = .zero
-    private var pendingStart: CMTime? { segments[flushedCount...].first?.range.start }
-    private var pendingEnd: CMTime { segments[flushedCount...].reduce(.zero) { max($0, $1.range.end) } }
+    private var pendingStart: CMTime? { segments.first?.range.start }
+    private var pendingEnd: CMTime { segments.reduce(.zero) { max($0, $1.range.end) } }
     private var sourceLanguage: Locale.Language?
     private var captureChannel: MeetingInputChannel?
     /// 장치를 바꿀 때 같은 언어로 다시 시작하기 위해 둔다.
@@ -245,8 +257,23 @@ final class SessionModel {
             if record, let nextSession {
                 stagedRecording = try await MeetingRecordingStore.local.makePending(id: nextSession)
             }
-            let results = try await transcriber.start(locale: locale, secondary: secondary, source: source,
-                                                      recordingURL: stagedRecording?.audioURL)
+            let failureSession = nextSession ?? sessionID
+            let failureHandler: (@Sendable (String) -> Void)?
+            if stagedRecording != nil {
+                failureHandler = { [weak self] failure in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.sessionID == failureSession, self.pendingRecording != nil else { return }
+                        self.recordingFailure = "녹음이 중단되었습니다. 전사는 계속됩니다. \(failure)"
+                    }
+                }
+            } else {
+                failureHandler = nil
+            }
+            let results = try await transcriber.start(
+                locale: locale, secondary: secondary, source: source,
+                recordingURL: stagedRecording?.audioURL,
+                onRecordingFailure: failureHandler
+            )
             if Task.isCancelled {
                 try? await transcriber.stop()
                 throw CancellationError()
@@ -280,12 +307,12 @@ final class SessionModel {
             targetLanguage = target
             captureOffset = resumeAt
             segments = []
-            flushedCount = 0
+            flushedSecondaryRanges = []
+            syncPendingState()
             primaryVolatile = ""
             secondaryVolatile = ""
             status = ""
             isRunning = true
-            if stagedRecording != nil { monitorRecording() }
             #if os(macOS)
             if case .app(let app) = source {
                 runningApp = app
@@ -396,24 +423,8 @@ final class SessionModel {
         recordingAwaitingSave = stillWaiting
     }
 
-    private func monitorRecording() {
-        recordingMonitor = Task { [weak self] in
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .milliseconds(250)) }
-                catch { return }
-                guard let self else { return }
-                if let failure = transcriber.recordingFailure {
-                    recordingFailure = "녹음이 중단되었습니다. 전사는 계속됩니다. \(failure)"
-                    return
-                }
-            }
-        }
-    }
-
     private func saveRecording() async {
         guard let pendingRecording else { return }
-        recordingMonitor?.cancel()
-        recordingMonitor = nil
         self.pendingRecording = nil
         defer { recordingFailure = nil }
         let duration: CMTime
@@ -454,6 +465,7 @@ final class SessionModel {
         silenceTask?.cancel()
         silenceTask = nil
         flushPending()
+        flushedSecondaryRanges.removeAll(keepingCapacity: false)
         primaryVolatile = ""
         secondaryVolatile = ""
         #if os(macOS)
@@ -482,35 +494,40 @@ final class SessionModel {
         if segment.isSecondary {
             guard Self.containsHangul(segment.text) else { return }
             // 이미 블록으로 나간 일본어는 지울 수 없으므로 아직 나가지 않은 것만 본다.
-            let kept = segments[flushedCount...].filter {
-                $0.isSecondary || !Self.mostlyOverlaps($0.range, segment.range) || $0.confidence >= segment.confidence
+            segments.removeAll {
+                !$0.isSecondary && Self.mostlyOverlaps($0.range, segment.range) && $0.confidence < segment.confidence
             }
-            segments.replaceSubrange(flushedCount..., with: kept)
-        } else if segments.contains(where: {
-            $0.isSecondary && Self.mostlyOverlaps(segment.range, $0.range) && $0.confidence > segment.confidence
-        }) {
-            return
+        } else if secondaryLocale != nil {
+            let shadowedByPending = segments.contains {
+                $0.isSecondary && Self.mostlyOverlaps(segment.range, $0.range) && $0.confidence > segment.confidence
+            }
+            let shadowedByFlushed = !shadowedByPending && flushedSecondaryRanges.reversed().contains {
+                Self.mostlyOverlaps(segment.range, $0.range) && $0.confidence > segment.confidence
+            }
+            if shadowedByPending || shadowedByFlushed { return }
         }
         appendFinal(segment)
     }
 
     /// 아직 번역하지 않은 조각에 늦은 발화를 시간순으로 끼우고, 언어가 바뀐 곳에서 문단을 끊는다.
     private func appendFinal(_ segment: Segment) {
-        let splitsLanguage = segments[flushedCount...].first.map { $0.isSecondary != segment.isSecondary } ?? false
-        if let last = segments[flushedCount...].last, segment.range.start < last.range.start,
-           let index = segments[flushedCount...].firstIndex(where: { segment.range.start < $0.range.start }) {
+        let splitsLanguage = segments.first.map { $0.isSecondary != segment.isSecondary } ?? false
+        if let last = segments.last, segment.range.start < last.range.start,
+           let index = segments.firstIndex(where: { segment.range.start < $0.range.start }) {
             segments.insert(segment, at: index)
         } else {
             segments.append(segment)
         }
         if splitsLanguage {
-            while let first = segments[flushedCount...].first,
-                  let boundary = segments[flushedCount...].firstIndex(where: { $0.isSecondary != first.isSecondary }) {
+            while let first = segments.first,
+                  let boundary = segments.firstIndex(where: { $0.isSecondary != first.isSecondary }) {
                 flushPending(before: boundary)
             }
         }
         if let start = pendingStart, (pendingEnd - start).seconds >= Self.batchSeconds {
             flushPending()
+        } else {
+            syncPendingState()
         }
     }
 
@@ -522,8 +539,15 @@ final class SessionModel {
 
     /// transcriptionConfidence가 붙은 run의 단순 평균. 없으면 0.
     private static func averageConfidence(of text: AttributedString) -> Double {
-        let values = text.runs[\.transcriptionConfidence].compactMap(\.0)
-        return values.isEmpty ? 0 : values.reduce(0, +) / Double(values.count)
+        var sum = 0.0
+        var count = 0
+        for (value, _) in text.runs[\.transcriptionConfidence] {
+            if let value {
+                sum += value
+                count += 1
+            }
+        }
+        return count == 0 ? 0 : sum / Double(count)
     }
 
     /// 한글 자모·호환 자모·음절 문자가 하나라도 있는지
@@ -548,13 +572,43 @@ final class SessionModel {
     /// 남은 확정 원문을 한 블록으로 내보내고 (전사 보정 →) 1차 번역 → 후보정 순으로 처리한다. 후보정이 실패하면 1차 번역을 그대로 둔다.
     private func flushPending(before endIndex: Int? = nil) {
         guard let start = pendingStart, let sessionID, let sourceLanguage, let targetLanguage else { return }
-        guard let language = segments[flushedCount].isSecondary ? secondaryLocale?.language : sourceLanguage else { return }
-        let paragraph = segments[flushedCount..<(endIndex ?? segments.count)]
+        guard let language = segments[0].isSecondary ? secondaryLocale?.language : sourceLanguage else { return }
+        let count = endIndex ?? segments.count
+        let paragraph = segments[..<count]
         let text = paragraph.lazy.map(\.text).joined(separator: " ")
         let end = paragraph.reduce(start) { max($0, $1.range.end) }
         let range = CMTimeRange(start: start, end: end)
-        flushedCount = paragraph.endIndex
+        if secondaryLocale != nil {
+            for segment in paragraph where segment.isSecondary {
+                flushedSecondaryRanges.append((range: segment.range, confidence: segment.confidence))
+            }
+        }
+        if count == segments.count {
+            segments.removeAll(keepingCapacity: true)
+        } else {
+            segments.removeFirst(count)
+        }
+        syncPendingState()
         appendBlock(text, range: range, language: language, targetLanguage: targetLanguage, sessionID: sessionID, fromSpeech: true)
+    }
+
+    private func syncPendingState() {
+        let nextText = segments.isEmpty ? "" : segments.lazy.map(\.text).joined(separator: " ")
+        if pendingText != nextText { pendingText = nextText }
+        syncLiveVisibility()
+        syncCopyableSource()
+    }
+
+    private func syncLiveVisibility() {
+        let next = isRunning || !segments.isEmpty || !volatile.isEmpty
+        if showsLiveRow != next { showsLiveRow = next }
+    }
+
+    private func syncCopyableSource() {
+        let next = blocks.count + (segments.isEmpty ? 0 : 1) >= 2
+            || blocks.first.map { !$0.source.isEmpty } == true
+            || !pendingText.isEmpty
+        if hasCopyableSource != next { hasCopyableSource = next }
     }
 
     private func appendBlock(_ text: String, range: CMTimeRange, language: Locale.Language,

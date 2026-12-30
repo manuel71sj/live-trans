@@ -12,7 +12,8 @@ enum Typography {
     @MainActor
     static func body(family: String, size: CGFloat) -> Font {
         #if os(macOS)
-        NSFontManager.shared.font(withFamily: family, traits: [], weight: 5, size: size).map { Font($0) } ?? .system(size: size)
+        if family.isEmpty { return .system(size: size) }
+        return NSFontManager.shared.font(withFamily: family, traits: [], weight: 5, size: size).map { Font($0) } ?? .system(size: size)
         #else
         // UIKit은 없는 가족에 nil 대신 대체 글꼴을 돌려주므로 빈 문자열을 먼저 가른다.
         if family.isEmpty { return .system(size: size) }
@@ -31,9 +32,22 @@ enum Typography {
     /// 플로팅 번역 창 이전 문단
     static let readingSecondary = Font.system(size: 13.5)
 
+    private static let heading12 = makeHeading(size: 12)
+    private static let heading13 = makeHeading(size: 13)
+    private static let heading15 = makeHeading(size: 15)
+
     /// 시스템 세리프에 일본어·한국어 명조를 대체 글꼴로 지정한다.
     /// 지정하지 않으면 한자는 명조, 가나 일부는 고딕으로 섞여 나온다.
     static func heading(size: CGFloat = 13) -> Font {
+        switch size {
+        case 12: heading12
+        case 13: heading13
+        case 15: heading15
+        default: makeHeading(size: size)
+        }
+    }
+
+    private static func makeHeading(size: CGFloat) -> Font {
         #if os(macOS)
         let serif = NSFont.systemFont(ofSize: size, weight: .semibold).fontDescriptor.withDesign(.serif)!
         let cascade = ["HiraMinProN-W6", "AppleMyungjo"].map { NSFontDescriptor(name: $0, size: size) }
