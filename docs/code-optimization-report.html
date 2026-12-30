@@ -1,0 +1,924 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LiveTrans 코드 최적화 정리 보고서</title>
+<style>
+/* 공통 베이스. sheet.css 앞에 붙는다. 언어 전환·글꼴 스택·행간·인쇄 기본만 맡는다. */
+*,*::before,*::after{box-sizing:border-box}
+
+/* 언어 전환: <html lang> 이 기준. 선택되지 않은 언어는 숨긴다. */
+html[lang="ja"] [data-lang="ko"],
+html[lang="ko"] [data-lang="ja"]{display:none!important}
+
+/* 시스템 산세리프 한 가족만 쓴다(웹폰트 금지: 파일 하나로 어디서나 열려야 한다).
+   라틴 글자·숫자는 OS UI 글꼴(SF·Segoe)이 먼저 잡고, 가나·한글은 언어별 고딕으로 떨어진다. */
+html{
+  --latin:-apple-system,BlinkMacSystemFont,"Segoe UI Variable Text","Segoe UI";
+  --mono:ui-monospace,"SF Mono","Cascadia Mono",Menlo,Consolas,monospace;
+  --ease-out:cubic-bezier(0.23,1,0.32,1); /* 진입·종료·눌림 공통. 내장 ease-out 보다 초반이 강해 즉각 반응하는 느낌 */
+  -webkit-text-size-adjust:100%;
+}
+html[lang="ja"]{
+  --sans:var(--latin),"Hiragino Sans","Hiragino Kaku Gothic ProN","Yu Gothic UI","Yu Gothic",Meiryo,"Noto Sans JP",system-ui,sans-serif;
+  --lh:1.75;
+  line-break:strict;
+}
+html[lang="ko"]{
+  --sans:var(--latin),"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",system-ui,sans-serif;
+  --lh:1.7;
+  word-break:keep-all;
+}
+/* 한국어 화면에 그대로 싣는 일본어 원문(lang="ja" 를 직접 단 요소): keep-all 이면 구두점에서만 줄이 끊긴다 */
+html[lang="ko"] [lang="ja"]{word-break:normal;line-break:strict}
+
+body{margin:0;font-family:var(--sans);line-height:var(--lh);overflow-wrap:anywhere;letter-spacing:0}
+/* 줄 끝에 한 글자("ん。")만 남는 것을 막는다. */
+p,li,dd{text-wrap:pretty}
+h1,h2,h3{text-wrap:balance}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+:focus-visible{outline:2px solid var(--focus,currentColor);outline-offset:2px}
+
+/* 움직임을 줄이도록 요청한 환경에서는 전환·애니메이션을 사실상 없앤다. */
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important}
+}
+
+/* 인쇄: 조작 요소를 숨기고 흰 종이 기준으로 바꾼다. 현재 선택된 언어만 나온다. */
+@media print{
+  .toolbar,.toc,.btn,select,dialog{display:none!important}
+  body{background:#fff!important;color:#000!important}
+  tr,figure,.note,details,pre{break-inside:avoid}
+}
+
+/* ==========================================================================
+   sheet 테마 「Spec Sheet」. base.css 뒤에 붙는다.
+   넓은 화면(≥75rem): 왼쪽 목차 레일 + 시트(본문 열 · 난외 열).
+   표는 내용만큼만 넓어지고, 열이 많으면 화면 오른쪽 끝까지 나간다.
+   색은 :root 토큰, 다크 모드는 토큰만 재정의한다.
+   ========================================================================== */
+
+/* ---- 토큰 (라이트) ---- */
+:root {
+  color-scheme: light dark;
+  --paper: #EFF2F1;        /* 서늘한 회녹색 제도 용지 */
+  --grid: rgba(20, 40, 40, .05);  /* 용지 격자선 */
+  --plate: #FBFCFC;        /* 표·도표 판·버튼 면. 순백은 쓰지 않는다 */
+  --ink: #11171A;          /* 제목·굵은 머리말·mark */
+  --ink-soft: #343D42;     /* 본문. 굵은 글씨와 한 단계 차이를 둬 강조가 떠오르게 */
+  --muted: #5B666B;
+  --rule: #CDD5D6;
+  --rule-strong: #87959A;  /* 축·컨트롤 테두리 */
+  /* 다섯 색 순환: 장마다 하나씩 돌아가며 목차 번호·장 머리 선·소제목 표지·글머리표·표 머리·도표 표지에 쓴다.
+     도식 상자 분류색(fr a~e)과 도표 계열색(s1~s5)도 같은 다섯 색이다 */
+  --c1: #0B7A72;           /* 청록 */
+  --c2: #2F5BD3;           /* 코발트 */
+  --c3: #6D4BC4;           /* 보라 */
+  --c4: #B26A00;           /* 호박 */
+  --c5: #C2416B;           /* 장미 */
+  --c6: #64748B;           /* 슬레이트(외부·사람) */
+  --accent: var(--c1);     /* 문서 전체 포인트(표제란 상태·핵심 수치 첫 값·포커스) */
+  --accent2: var(--c2);    /* 링크·참고 상자 */
+  --on-accent: #F7FAFA;
+  --hl: #FFD84D;           /* mark 형광펜: 굵은 글씨와 함께 써서 멀리서도 보이게 */
+  --zebra: rgba(20, 40, 40, .035);
+  --caution-bg: #FBEED2; --caution-fg: #7D4E00;
+  --danger-bg: #FBE3E1;  --danger-fg: #B42318;
+  --bar-old: #9DA9AE;    --bar-new: var(--accent);
+  --code-bg: #1B2629; --code-fg: #E4ECEC; --code-sub: #93A5A9; --code-line: #2E3C40;
+  --code-key: #7FD3C8; --code-str: #F2C66D; --code-num: #F59E80;
+  --scrim: #0C1213;
+  --focus: var(--accent2);
+
+  /* 글자 크기 6단계: 13 · 13.5(표) · 15(본문) · 17 · 21 · 30 */
+  --fs-sm: .8125rem;
+  --fs-tbl: .84375rem;
+  --fs: .9375rem;
+  --fs-lead: 1.0625rem;
+  --fs-h2: 1.3125rem;
+  --fs-h1: 1.875rem;
+
+  --measure: 38rem;        /* 일본어 한 줄 약 40자 */
+  --gutter: 15rem;         /* 난외 열 */
+  --col-gap: 2.5rem;
+  --sheet: calc(var(--measure) + var(--col-gap) + var(--gutter));
+  --rail: 13.5rem;         /* 목차 레일 */
+  --rail-gap: 3.5rem;      /* 레일과 시트 사이. 장 번호가 여기에 걸린다 */
+  --pad: clamp(1rem, 3vw, 2.5rem);
+  --bar-h: 2.75rem;
+  --cell-x: .75rem;
+  --r-plate: 6px;          /* 반지름 위계: 판 6 > 컨트롤·상자 4 > 표제란 0 */
+  --r-ctl: 4px;
+}
+html[lang="ko"] { --measure: 41rem; }   /* 한국어 한 줄 약 44자 */
+
+/* ---- 토큰 (다크) ---- */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #101413;
+    --grid: rgba(231, 236, 234, .035);
+    --plate: #161C1C;
+    --ink: #EEF3F2;
+    --ink-soft: #C3CCC9;
+    --muted: #8F9A97;
+    --rule: #2A3434;
+    --rule-strong: #5A6B6F;
+    --c1: #4FD1C1; --c2: #8AA8F7; --c3: #B69CFF; --c4: #F0B44C; --c5: #F28AA8; --c6: #A5B4C7;
+    --on-accent: #0D1818;
+    --hl: #7A6210;
+    --zebra: rgba(231, 236, 234, .03);
+    --caution-bg: #2E2614; --caution-fg: #E9B85C;
+    --danger-bg: #351B1B;  --danger-fg: #FF9C95;
+    --bar-old: #5F6D71;
+    --code-bg: #0B1112; --code-line: #243033;
+    --scrim: #050808;
+  }
+}
+
+/* ---- 기본 ---- */
+html { scroll-padding-top: calc(var(--bar-h) + 1rem); }
+body {
+  padding-top: var(--bar-h);
+  background-color: var(--paper);
+  background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 32px 32px; /* 제도 용지 격자. 판(표·도표·코드)이 그 위에 놓인다 */
+  color: var(--ink-soft);
+  font-size: var(--fs);
+}
+body:has(dialog[open]) { overflow: hidden; }
+h1, h2, h3, b, strong, th, summary { color: var(--ink); }
+a { color: var(--accent2); text-decoration-color: color-mix(in srgb, var(--accent2) 45%, transparent); text-underline-offset: .2em; }
+
+/* 장 색: 다섯 색을 장 순서대로 돌린다. 목차 같은 줄도 같은 색이라 목차가 색 범례가 된다 */
+main > .sec:nth-child(5n+1), .toc li:nth-child(5n+1) { --sec: var(--c1); }
+main > .sec:nth-child(5n+2), .toc li:nth-child(5n+2) { --sec: var(--c2); }
+main > .sec:nth-child(5n+3), .toc li:nth-child(5n+3) { --sec: var(--c3); }
+main > .sec:nth-child(5n+4), .toc li:nth-child(5n+4) { --sec: var(--c4); }
+main > .sec:nth-child(5n+5), .toc li:nth-child(5n+5) { --sec: var(--c5); }
+.sec { --sec-tint: color-mix(in srgb, var(--sec) 14%, var(--plate)); }
+
+/* ---- 도구줄: 화면 위에 고정 ---- */
+.toolbar {
+  position: fixed; inset: 0 0 auto; z-index: 10;
+  display: flex; align-items: center; gap: .5rem;
+  height: var(--bar-h); padding: 0 var(--pad);
+  background: var(--paper);
+  border-bottom: 1px solid var(--rule);
+}
+.toolbar-id { margin-right: auto; font-size: var(--fs-sm); font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; }
+.toolbar label { font-size: var(--fs-sm); color: var(--muted); }
+.toolbar select {
+  min-height: 2rem; padding: 0 .5rem;
+  font: inherit; font-size: var(--fs-sm);
+  color: var(--ink); background: var(--plate);
+  border: 1px solid var(--rule-strong); border-radius: var(--r-ctl);
+  cursor: pointer;
+}
+
+/* ---- 버튼 ---- */
+/* 모션: 호버는 면 색만 150ms ease(마우스 환경에서만), 눌림은 scale(.97) 120ms ease-out */
+.btn {
+  min-height: 2rem; min-width: 2.75rem; padding: 0 .75rem;
+  font: inherit; font-size: var(--fs-sm); font-weight: 600; line-height: 1;
+  color: var(--ink); background: var(--plate);
+  border: 1px solid var(--rule-strong); border-radius: var(--r-ctl);
+  cursor: pointer;
+  transition: background-color .15s ease, border-color .15s ease, transform .12s var(--ease-out);
+}
+@media (hover: hover) and (pointer: fine) {
+  .btn:hover { background: color-mix(in srgb, var(--accent) 12%, var(--plate)); border-color: var(--accent); }
+}
+.btn:active { transform: scale(.97); }
+
+/* ---- 문서 머리 ---- */
+.doc-head { padding: 2rem var(--pad) 0; }
+.doc-head h1 { margin: 0; max-width: var(--sheet); font-size: var(--fs-h1); line-height: 1.3; font-weight: 700; }
+.subtitle { margin: .5rem 0 0; max-width: var(--sheet); font-size: var(--fs-lead); color: var(--muted); }
+
+/* 표제란: 도면 표제란처럼 칸을 나눈 격자. 문서에서 유일하게 힘을 준 곳 */
+.meta {
+  display: flex; flex-wrap: wrap; gap: 1px; /* 줄이 넘어가도 칸이 늘어나 남은 폭을 채운다(grid 면 빈칸이 선 색으로 남는다) */
+  max-width: var(--sheet); margin: 1.5rem 0 0;
+  background: var(--rule); border: 1.5px solid var(--ink);
+}
+.meta > div { flex: 1 1 8.5rem; padding: .45rem .75rem .5rem; background: var(--plate); }
+.meta > div:first-child { flex-basis: 17rem; }
+.meta dt { font-size: .75rem; line-height: 1.5; color: var(--muted); }
+.meta dd { margin: 0; font-size: .875rem; font-weight: 600; line-height: 1.5; font-variant-numeric: tabular-nums; }
+.meta > div:first-child dd { font-size: var(--fs-lead); font-weight: 700; }
+.meta .status { background: var(--accent); color: var(--on-accent); }
+.meta .status dt { color: inherit; }
+.meta .status dd { display: flex; align-items: center; gap: .35rem; font-weight: 700; }
+
+/* 목차: 좁은 화면에서는 표제란 아래 두 단 목록, 넓은 화면에서는 왼쪽 레일 */
+.toc { max-width: var(--sheet); margin: 1.5rem 0 0; }
+.toc-title { margin: 0 0 .35rem; font-size: var(--fs-sm); font-weight: 700; color: var(--muted); }
+.toc ol { margin: 0; padding: 0; list-style: none; counter-reset: t; columns: 2 14rem; column-gap: 2rem; }
+.toc li { counter-increment: t; break-inside: avoid; }
+/* 모션: 목차 호버는 글자 색만 150ms ease(마우스 환경에서만) */
+.toc a {
+  display: flex; align-items: baseline; gap: .6rem;
+  padding: .3rem 0; border-bottom: 1px solid var(--rule);
+  color: var(--ink); font-size: .875rem; line-height: 1.5; text-decoration: none;
+  transition: color .15s ease;
+}
+/* 장 번호가 없는 문서는 같은 자리에 장 색 사각형을 둔다 */
+.toc a::before { content: ""; flex: none; width: .5rem; height: .5rem; border-radius: 2px; background: var(--sec); transform: translateY(-.05em); }
+body:has(main.num) .toc a::before { content: counter(t); width: auto; min-width: 1.1rem; height: auto; background: none; color: var(--sec); font-weight: 700; font-variant-numeric: tabular-nums; }
+@media (hover: hover) and (pointer: fine) {
+  .toc a:hover { color: var(--sec); }
+}
+
+/* ---- 본문 ---- */
+main { display: block; counter-reset: sec; padding: 0 var(--pad) 1rem; container-type: inline-size; }
+.sec { max-width: var(--sheet); padding-top: 2.5rem; }
+.sec::after { content: ""; display: table; clear: both; } /* 난외로 나간 상자를 장 안에 가둔다 */
+
+.sec > h2 {
+  position: relative;
+  margin: 0 0 1rem; padding-top: .6rem;
+  border-top: 3px solid var(--sec);
+  font-size: var(--fs-h2); line-height: 1.35; font-weight: 700;
+}
+main.num .sec { counter-increment: sec; }
+main.num .sec > h2::before {
+  content: counter(sec);
+  margin-right: .6rem; color: var(--sec); font-variant-numeric: tabular-nums;
+}
+/* 소제목: 장 색 사각형 표지 */
+.sec > h3 { display: flex; align-items: baseline; gap: .5rem; margin: 1.5rem 0 .5rem; font-size: var(--fs-lead); line-height: 1.45; font-weight: 700; }
+.sec > h3::before { content: ""; flex: none; width: .625rem; height: .625rem; border-radius: 2px; background: var(--sec); }
+.sec > p, .sec > ul, .sec > ol, .sec > h3, .sec > details { max-width: var(--measure); }
+.sec > p { margin: 0 0 .85em; }
+.lead { font-size: var(--fs-lead); color: var(--ink); }
+/* 굵은 머리말: 문단·항목을 <b>요지.</b> 로 시작하면 훑어 읽기만으로 요지가 잡힌다 */
+.sec b, .sec strong { font-weight: 700; }
+
+/* 핵심 문장: 진한 형광펜 + 굵게. 문서당 2곳 이하 */
+mark {
+  padding: .1em .2em; border-radius: 3px;
+  background: var(--hl); color: var(--ink); font-weight: 700;
+  -webkit-box-decoration-break: clone; box-decoration-break: clone;
+}
+
+/* 목록 */
+.sec > ul { margin: 0 0 1rem; padding: 0; list-style: none; }
+.sec > ul li { position: relative; padding: .15rem 0 .15rem 1.1rem; }
+.sec > ul li::before {
+  content: ""; position: absolute; left: .15rem; top: calc(.15rem + .5lh - 2.5px);
+  width: 6px; height: 6px; border-radius: 50%; background: var(--sec);
+}
+
+/* 순서 있는 절차: 원 번호 + 가는 연결선 */
+.steps { margin: 0 0 1rem; padding: 0; list-style: none; counter-reset: s; }
+.steps li { counter-increment: s; position: relative; min-height: 1.75rem; padding: 0 0 .9rem 2.5rem; }
+.steps li::before {
+  content: counter(s); position: absolute; left: 0; top: calc(.5lh - .8125rem);
+  display: grid; place-items: center; width: 1.625rem; height: 1.625rem; border-radius: 50%;
+  background: var(--sec); color: var(--on-accent);
+  font-size: var(--fs-sm); font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums;
+}
+.steps li::after { content: ""; position: absolute; left: calc(.8125rem - .5px); top: calc(.5lh + 1.0625rem); bottom: .25rem; width: 1px; background: var(--rule-strong); }
+.steps li:last-child { padding-bottom: 0; }
+.steps li:last-child::after { display: none; }
+
+/* ---- 핵심 수치: 카드 없이 세로 선으로만 나눈 한 줄 ---- */
+.figs { clear: both; display: flex; flex-wrap: wrap; max-width: var(--sheet); margin: 1.25rem 0 1.5rem; padding: 0; }
+.figs > div { flex: 1 1 11rem; padding: .2rem 1.25rem; border-left: 1px solid var(--rule); }
+.figs > div:first-child { padding-left: 0; border-left: 0; }
+.figs dt { margin-bottom: .2rem; font-size: var(--fs-sm); color: var(--muted); }
+.figs dd { display: flex; flex-wrap: wrap; align-items: baseline; margin: 0; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.figs b { font-size: 2rem; font-weight: 700; }
+.figs > div:nth-child(5n+1) b { color: var(--c1); }
+.figs > div:nth-child(5n+2) b { color: var(--c2); }
+.figs > div:nth-child(5n+3) b { color: var(--c3); }
+.figs > div:nth-child(5n+4) b { color: var(--c4); }
+.figs > div:nth-child(5n+5) b { color: var(--c5); }
+.figs small { margin-inline: .15rem .25rem; font-size: .875rem; font-weight: 600; color: var(--muted); }
+.figs strong { font-size: 1.25rem; font-weight: 700; line-height: 1.35; }
+.figs .to { margin-inline: .35rem; font-size: 1.125rem; color: var(--muted); }
+
+/* ---- 표: 세로선·지브라 없이 머리 아래 굵은 선, 행 사이 가는 선 ----
+   폭은 내용만큼(max-content). 짧은 표는 본문 열 폭, 열이 많은 표는 main 오른쪽 끝(100cqi)까지 넓어진다.
+   셀 안쪽 여백만큼 왼쪽으로 내어 셀 글자가 본문 왼쪽 선과 맞는다. */
+.tbl-wrap {
+  clear: both;
+  width: max-content; min-width: min(100%, var(--measure)); max-width: calc(100cqi + var(--cell-x));
+  margin: 1rem 0 1.5rem calc(-1 * var(--cell-x));
+  overflow-x: auto;
+}
+/* 표 안에서는 단어 중간 줄바꿈을 막는다. 좁은 화면에서 열이 짓눌리는 대신 표가 가로로 스크롤된다 */
+table { width: 100%; border-collapse: collapse; font-size: var(--fs-tbl); line-height: 1.55; overflow-wrap: normal; }
+caption { caption-side: top; padding: 0 var(--cell-x) .5rem; text-align: left; font-size: var(--fs-sm); font-weight: 700; }
+th, td { padding: .5rem var(--cell-x); text-align: left; vertical-align: top; }
+/* 머리는 장 색 옅은 띠 + 장 색 굵은 선, 본문은 밝은 판 위에 짝수 행만 옅게 칠한다(열이 많은 표에서 행을 따라 읽기 쉽게) */
+thead th { padding-block: .45rem; vertical-align: bottom; background: var(--sec-tint); border-bottom: 2px solid var(--sec); font-size: var(--fs-sm); font-weight: 700; }
+tbody { background: var(--plate); }
+tbody tr:nth-child(even) { background: var(--zebra); }
+tbody th, tbody td { border-bottom: 1px solid var(--rule); }
+tbody tr:last-child > * { border-bottom-color: var(--rule-strong); }
+tbody th { font-weight: 600; }
+th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; } /* main.num(장 번호)과 겹치지 않게 셀로 한정 */
+@media (hover: hover) and (pointer: fine) {
+  tbody tr:hover { background: var(--sec-tint); } /* 열이 많은 표에서 가로로 읽어 갈 때 행을 놓치지 않게 */
+}
+tr { break-inside: avoid; }
+
+/* ---- 도표 판: 캡션(제목·확대)이 위, 그림이 아래 ----
+   SVG 는 판 폭에 맞춰 늘어나므로 viewBox 가로를 표시 폭(약 880)에 맞춰 그린다 */
+figure {
+  clear: both; display: flex; flex-direction: column;
+  max-width: var(--sheet); margin: 1.25rem 0 1.5rem;
+  background: var(--plate); border: 1px solid var(--rule); border-radius: var(--r-plate);
+}
+figcaption { order: -1; display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .4rem .5rem .4rem 1rem; border-bottom: 1px solid var(--rule); }
+figcaption p { display: flex; align-items: baseline; gap: .5rem; margin: 0; font-size: var(--fs-sm); font-weight: 700; color: var(--ink); }
+figcaption p::before { content: ""; flex: none; width: .5rem; height: .5rem; border-radius: 2px; background: var(--sec); }
+figcaption .btn { min-height: 1.75rem; }
+/* 화면 캡처 판: figure.shot > img(가로 화면) 또는 .pair > img 여럿(세로로 긴 패널 캡처를 나란히) */
+figure.shot img { display: block; width: 100%; height: auto; padding: .75rem; }
+figure.shot .pair { display: flex; flex-wrap: wrap; justify-content: center; gap: .75rem; padding: .75rem; }
+figure.shot .pair img { flex: 0 1 18rem; width: auto; min-width: 0; max-width: 100%; padding: 0; border: 1px solid var(--rule); border-radius: var(--r-ctl); }
+figure.shot img { cursor: zoom-in; } /* 누르면 dialog#dlg 로 확대(doc.js). 캡처는 글자가 작아 본문 폭에서는 읽기 어렵다 */
+.chart { display: block; width: 100%; height: auto; padding: 1rem 1.25rem; overflow: visible; }
+
+/* 도표·도식 클래스. 색은 클래스로만 준다(인라인 fill 금지) */
+.chart text { fill: var(--ink); font-family: var(--sans); font-size: 12px; }
+.chart .axis { stroke: var(--rule-strong); stroke-width: 1; }
+.chart .bar-old { fill: var(--bar-old); }
+.chart .bar-new { fill: var(--bar-new); }
+/* 계열색 s1~s5 */
+.chart .s1 { fill: var(--c1); } .chart .s2 { fill: var(--c2); } .chart .s3 { fill: var(--c3); } .chart .s4 { fill: var(--c4); } .chart .s5 { fill: var(--c5); }
+.chart .val { font-weight: 700; font-variant-numeric: tabular-nums; }
+.chart .fr { fill: var(--paper); stroke: var(--rule-strong); stroke-width: 1; }
+/* 도식 상자 분류색 fr a~f: 옅은 면 + 같은 색 테두리. 범례를 도표 안에 둔다 */
+.chart .fr.a { --k: var(--c1); } .chart .fr.b { --k: var(--c2); } .chart .fr.c { --k: var(--c3); }
+.chart .fr.d { --k: var(--c4); } .chart .fr.e { --k: var(--c5); } .chart .fr.f { --k: var(--c6); }
+.chart .fr:is(.a, .b, .c, .d, .e, .f) { fill: color-mix(in srgb, var(--k) 12%, var(--plate)); stroke: var(--k); stroke-width: 1.4; }
+.chart .pn { fill: var(--rule); stroke: none; }
+.chart .ln { fill: none; stroke: var(--rule-strong); stroke-width: 1.25; }
+.chart .ah { fill: var(--rule-strong); stroke: none; }            /* 화살촉 */
+.chart .sk { fill: var(--rule); stroke: none; }
+.chart .dim { fill: var(--muted); }
+.chart .bd { font-weight: 700; }
+.chart .sm { font-size: 10.5px; }
+.chart .lg { font-size: 14px; font-weight: 700; }
+.chart .pri { fill: var(--accent); stroke: none; }
+.chart .pri-t { fill: var(--on-accent); font-weight: 700; }
+.chart .ghost { fill: none; stroke: var(--ink); stroke-width: 1; }
+.chart .tag { fill: none; stroke: var(--muted); stroke-width: 1; }
+.chart .tag-on { fill: var(--ink); stroke: none; }
+.chart .inv { fill: var(--paper); font-weight: 700; }
+.chart .later { fill: none; stroke: var(--muted); stroke-width: 1.25; stroke-dasharray: 5 4; }
+.chart .hot { fill: none; stroke: var(--accent); stroke-width: 2.5; }
+.chart .no { fill: var(--ink); stroke: none; }
+.chart .no-t { fill: var(--paper); font-size: 11px; font-weight: 700; text-anchor: middle; }
+
+/* ---- 강조 상자 3종: 면 색 + 아이콘 + (경고만) 테두리. 한쪽 굵은 띠는 쓰지 않는다 ---- */
+.note {
+  max-width: var(--measure); margin: 1rem 0; padding: .6rem .9rem .7rem;
+  border-radius: var(--r-ctl); font-size: .875rem; line-height: 1.65;
+}
+.note p { margin: 0; }
+.note-title { display: flex; align-items: center; gap: .4rem; margin-bottom: .2rem !important; font-weight: 700; }
+.ic { flex: none; width: 1.2em; height: 1.2em; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.note-info { background: color-mix(in srgb, var(--accent2) 11%, var(--plate)); }
+.note-info .note-title { color: var(--accent2); }
+.note-caution { background: var(--caution-bg); }
+.note-caution .note-title { color: var(--caution-fg); }
+.note-danger { background: var(--danger-bg); border: 1.5px solid var(--danger-fg); }
+.note-danger .note-title { color: var(--danger-fg); }
+
+/* ---- 코드 ---- */
+pre.code {
+  clear: both; max-width: var(--sheet); margin: 1rem 0 1.5rem; padding: 0; overflow-x: auto;
+  background: var(--code-bg); color: var(--code-fg);
+  border: 1px solid var(--code-line); border-radius: var(--r-plate);
+  font: 400 .8125rem/1.65 var(--mono), var(--sans);
+  white-space: pre; overflow-wrap: normal; tab-size: 2;
+}
+pre.code[data-label]::before {
+  content: attr(data-label);
+  position: sticky; left: 0; display: block; padding: .35rem 1rem;
+  border-bottom: 1px solid var(--code-line);
+  font: 600 .75rem/1.5 var(--sans); color: var(--code-sub);
+}
+pre.code code { display: block; min-width: max-content; padding: .75rem 1rem .85rem; }
+.code .k { color: var(--code-key); }
+.code .s { color: var(--code-str); }
+.code .n { color: var(--code-num); }
+
+/* ---- 접이식 Q&A ---- */
+details.qa { border-bottom: 1px solid var(--rule); }
+details.qa:first-of-type { border-top: 1px solid var(--rule); }
+details.qa summary {
+  position: relative; display: flex; align-items: center;
+  min-height: 2.75rem; padding: .45rem 0 .45rem 1.6rem;
+  font-weight: 600; list-style: none; cursor: pointer;
+}
+details.qa summary::-webkit-details-marker { display: none; }
+/* 모션: +/- — 세로 막대를 90도 눕혀 가로 막대에 겹친다. 160ms ease-out, transform 만 */
+details.qa summary::before,
+details.qa summary::after {
+  content: ""; position: absolute; left: .1rem; top: 50%;
+  width: .75rem; height: 2px; margin-top: -1px; background: var(--accent);
+}
+details.qa summary::after { transform: rotate(90deg); transition: transform .16s var(--ease-out); }
+details.qa[open] summary::after { transform: rotate(0deg); }
+@media (hover: hover) and (pointer: fine) {
+  details.qa summary:hover { color: var(--accent); }
+}
+/* 모션: 답변은 열 때만 4px 위에서 180ms 페이드인. 닫을 때는 즉시 */
+.ans { padding: 0 0 .9rem 1.6rem; animation: ans-in .18s var(--ease-out); }
+.ans p { margin: 0; }
+@keyframes ans-in { from { opacity: 0; transform: translateY(-4px); } }
+
+/* ---- 꼬리말 ---- */
+.doc-foot { padding: 1.5rem var(--pad) 2.5rem; color: var(--muted); font-size: var(--fs-sm); }
+.doc-foot p { max-width: var(--sheet); margin: 0; padding-top: .75rem; border-top: 1px solid var(--rule); }
+
+/* ---- 확대 모달 ---- */
+/* 모션: 열 때 200ms / 닫을 때 120ms ease-out, opacity + scale(.985)만. 배경막도 같은 곡선·길이 */
+dialog.dlg {
+  width: min(96vw, 100rem); max-width: none; max-height: 94dvh; margin: auto; padding: 0; overflow: auto;
+  background: var(--plate); color: var(--ink);
+  border: 1px solid var(--rule); border-radius: var(--r-plate);
+  opacity: 0; transform: scale(.985);
+  transition: opacity .12s var(--ease-out), transform .12s var(--ease-out), overlay .12s allow-discrete, display .12s allow-discrete;
+}
+dialog.dlg[open] {
+  opacity: 1; transform: none;
+  transition: opacity .2s var(--ease-out), transform .2s var(--ease-out), overlay .2s allow-discrete, display .2s allow-discrete;
+}
+@starting-style { dialog.dlg[open] { opacity: 0; transform: scale(.985); } }
+dialog.dlg::backdrop {
+  background: color-mix(in srgb, var(--scrim) 0%, transparent);
+  transition: background-color .12s var(--ease-out), overlay .12s allow-discrete, display .12s allow-discrete;
+}
+dialog.dlg[open]::backdrop { background: color-mix(in srgb, var(--scrim) 60%, transparent); transition-duration: .2s; }
+@starting-style { dialog.dlg[open]::backdrop { background: color-mix(in srgb, var(--scrim) 0%, transparent); } }
+.dlg-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .4rem .5rem .4rem 1rem; border-bottom: 1px solid var(--rule); }
+.dlg-head form { margin: 0; }
+.dlg-title { margin: 0; font-size: var(--fs-sm); font-weight: 700; }
+.dlg-body { padding: 1rem; overflow-x: auto; }
+.dlg-body .chart { max-height: calc(94dvh - 5rem); }
+@media (max-width: 600px) { .dlg-body .chart { min-width: 44rem; max-height: none; } } /* 폰에서는 창보다 넓게 두고 가로로 밀어 읽는다 */
+/* 캡처 확대: 넓은 화면에서는 창 높이에 맞추고, 폰에서는 도표처럼 창보다 넓게 두고 밀어 읽는다 */
+.dlg-body > img { display: block; width: auto; height: auto; max-width: 100%; max-height: calc(94dvh - 5rem); margin: 0 auto; }
+@media (max-width: 600px) { .dlg-body > img { width: 44rem; max-width: none; max-height: none; } }
+
+/* ---- 넓은 화면: 왼쪽 목차 레일 + 난외 열 ---- */
+@media (min-width: 75rem) {
+  /* 시트는 남는 가로폭을 모두 쓰되 72rem 에서 멈춘다(도표 글자가 지나치게 커지지 않게). 본문 열 폭은 그대로다 */
+  :root { --sheet: min(100cqi, 72rem); }
+  body {
+    display: grid;
+    grid-template-columns: [rail-start] var(--rail) [rail-end] var(--rail-gap) [sheet-start] minmax(0, 1fr) [sheet-end];
+    padding-inline: var(--pad);
+  }
+  .doc-head { display: contents; }
+  .doc-head > h1, .subtitle, .meta, main, .doc-foot { grid-column: sheet; }
+  .doc-head > h1 { padding-top: 2.5rem; }
+  main, .doc-foot { padding-inline: 0; }
+  .toc {
+    grid-column: rail; grid-row: 1 / span 5; align-self: start;
+    position: sticky; top: var(--bar-h);
+    max-height: calc(100dvh - var(--bar-h)); overflow-y: auto;
+    margin: 0; padding: 2.75rem 0 1.5rem;
+  }
+  .toc ol { columns: auto; }
+  .toc a { padding-block: .35rem; }
+  /* 장 번호를 레일과 시트 사이 여백에 내어 건다 */
+  main.num .sec > h2::before { position: absolute; right: 100%; width: var(--rail-gap); padding-right: 1rem; margin: 0; text-align: right; }
+  /* 참고·주의: 설명하려는 문단 바로 앞 높이에서 난외 열로 나간다. 경고는 본문 흐름에 남는다.
+     뒤에 문단이 바로 이어질 때만(상자 2개 연속까지) 나간다. 장 끝이나 표·도표 앞이면 옆이 비므로 본문 열에 둔다 */
+  :is(.note-info, .note-caution):is(:has(+ :is(p, ul, ol, h3, details)), :has(+ .note + :is(p, ul, ol, h3, details))) {
+    float: right; clear: right; width: var(--gutter); margin: .3rem 0 1rem; font-size: var(--fs-sm);
+  }
+}
+
+/* ---- 좁은 화면 ---- */
+@media (max-width: 600px) {
+  :root { --fs-h1: 1.5rem; --fs-h2: 1.1875rem; }
+  .toolbar label { display: none; }
+  .figs { display: block; }
+  .figs > div { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 1rem; padding: .5rem 0; border-left: 0; border-top: 1px solid var(--rule); }
+  .figs > div:first-child { border-top: 0; }
+  .figs dt { margin: 0; }
+  .figs b { font-size: 1.625rem; }
+  .tbl-wrap { width: auto; min-width: 0; max-width: none; margin-inline: calc(-1 * var(--pad)); padding-inline: calc(var(--pad) - var(--cell-x)); }
+}
+@media (max-width: 479px) { .toolbar-id { display: none; } .toolbar { justify-content: flex-end; } }
+@media (pointer: coarse) {
+  :root { --bar-h: 3.25rem; }
+  .btn, .toolbar select, .toc a { min-height: 44px; }
+  .toc a { align-items: center; }
+}
+
+/* ---- 인쇄(A4 세로): base.css 기본에 더해 한 열로 펼치고 표 글자를 줄인다 ---- */
+@media print {
+  @page { size: A4; margin: 14mm 12mm 16mm; }
+  :root { --paper: #fff; --plate: #fff; --zebra: #F4F6F6; --code-bg: #fff; --code-fg: #000; --code-sub: #444; --code-line: #999; --code-key: #0B6E69; --code-str: #7D4E00; --code-num: #B42318; --bar-h: 0px; --pad: 0px; }
+  body { font-size: 10pt; }
+  .doc-head { padding-top: 0; }
+  .sec, .meta, .subtitle, .doc-head h1, figure, pre.code, .figs { max-width: none; }
+  .meta .status { background: #fff; color: #000; }
+  .tbl-wrap { width: auto; min-width: 0; max-width: none; margin-left: 0; overflow: visible; }
+  table { font-size: 8.5pt; }
+  th.num, td.num { white-space: normal; }
+  .sec > h2 { break-after: avoid; }
+  tbody tr:hover { background: none; }
+  * { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+}
+
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <symbol id="i-info" viewBox="0 0 20 20"><circle cx="10" cy="10" r="8"/><path d="M10 9v5M10 6.2v.1"/></symbol>
+  <symbol id="i-caution" viewBox="0 0 20 20"><path d="M10 2.5 18 16.5H2Z"/><path d="M10 8v4M10 14.2v.1"/></symbol>
+  <symbol id="i-danger" viewBox="0 0 20 20"><path d="M7 2.5h6L17.5 7v6L13 17.5H7L2.5 13V7Z"/><path d="M10 6v5M10 13.7v.1"/></symbol>
+  <symbol id="i-status" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7.5"/><path d="M10 2.5a7.5 7.5 0 0 1 0 15Z" fill="currentColor"/></symbol>
+</svg>
+
+
+<div class="toolbar">
+  <span class="toolbar-id">LIVETRANS / 코드 최적화 보고서</span>
+  <button type="button" class="btn" data-print>인쇄</button>
+</div>
+
+<header class="doc-head">
+  <h1>LiveTrans 코드 최적화 정리 보고서</h1>
+  <p class="subtitle">동작을 100% 동일하게 유지하며 4개 이슈(#59~#62)·15개 Swift 파일의 병목을 제거한 구조 변경과 실측 결과</p>
+  <dl class="meta">
+    <div><dt>대상 저장소</dt><dd>manuel71sj/live-trans</dd></div>
+    <div><dt>기준 · 반영 버전</dt><dd>v0.1.63 → v0.1.67</dd></div>
+    <div><dt>수정 범위</dt><dd>4개 이슈 · 15개 파일</dd></div>
+    <div><dt>일자</dt><dd>2026-12-30</dd></div>
+    <div class="status"><dt>상태</dt><dd><svg class="ic" aria-hidden="true"><use href="#i-status"/></svg>릴리스 완료</dd></div>
+  </dl>
+  <nav class="toc" aria-labelledby="toc-t">
+    <p class="toc-title" id="toc-t">목차</p>
+    <ol>
+      <li><a href="#overview">개요와 핵심 성과</a></li>
+      <li><a href="#issue-59">실시간 전사·SwiftUI 핫패스 (#59)</a></li>
+      <li><a href="#issue-60">대량 번역·용어집·유사도 (#60)</a></li>
+      <li><a href="#issue-61">SQLite·녹음 저장소 I/O (#61)</a></li>
+      <li><a href="#issue-62">초안·질의·Markdown 처리 (#62)</a></li>
+      <li><a href="#benchmark">Before &amp; After 실측 및 검증</a></li>
+      <li><a href="#principles">설계 원칙과 보류 항목</a></li>
+    </ol>
+  </nav>
+</header>
+
+<main>
+
+  <section class="sec" id="overview">
+    <h2>개요와 핵심 성과</h2>
+    <p class="lead">LiveTrans의 실시간 전사, 대량 파일 번역, SQLite 회의 이력, 텍스트 후처리 경로에서 <mark>기능과 출력 결과를 단 한 바이트도 바꾸지 않고 반복 할당·재컴파일·전체 뷰 재평가·불필요한 폴링을 제거</mark>했습니다. 모든 변경은 4개의 GitHub 이슈로 분리해 macOS·iOS Debug 빌드, 동일 유휴 환경 벤치마크, Codex 교차 리뷰(<code>gpt-6.2-sol/medium</code>)를 통과한 뒤 <code>develop</code>과 <code>main</code>(<code>v0.1.67</code>)에 반영했습니다.</p>
+    <dl class="figs">
+      <div><dt>완료 이슈</dt><dd><b>4</b><small>건 (#59~#62)</small></dd></div>
+      <div><dt>수정 파일</dt><dd><b>15</b><small>개 Swift 소스</small></dd></div>
+      <div><dt>주요 병목 단축</dt><dd><b>942.5</b><small>배(세그먼트 스캔)</small><span class="to" aria-hidden="true">·</span><b>27.3</b><small>배(용어집 매칭)</small></dd></div>
+      <div><dt>출력 동등성</dt><dd><b>15/15</b><small>SHA-256 일치</small></dd></div>
+    </dl>
+    <div class="tbl-wrap">
+      <table>
+        <caption>표 1 최적화 이슈·커밋·교차 리뷰 요약</caption>
+        <thead><tr>
+          <th scope="col">이슈</th>
+          <th scope="col">영역</th>
+          <th scope="col">커밋</th>
+          <th scope="col">수정 파일 수</th>
+          <th scope="col">Codex 리뷰 (gpt-6.2-sol/medium)</th>
+        </tr></thead>
+        <tbody>
+          <tr><th scope="row">#59</th><td>실시간 전사·SwiftUI 핫패스</td><td><code>7664a53</code></td><td class="num">6</td><td>1라운드 APPROVED (비중단 제안 2건 보류)</td></tr>
+          <tr><th scope="row">#60</th><td>대량 번역·용어집·유사도</td><td><code>f5b449d</code></td><td class="num">3</td><td>2라운드 APPROVED (512개 전체 삭제 → 데이터 변경 시 초기화)</td></tr>
+          <tr><th scope="row">#61</th><td>SQLite 이력·녹음 저장소 I/O</td><td><code>fb2b01a</code></td><td class="num">4</td><td>APPROVED (<code>archiveVersion</code> 캐시 제거, 매 트랜잭션 검증 유지)</td></tr>
+          <tr><th scope="row">#62</th><td>초안·질의·Markdown 텍스트 처리</td><td><code>11082b8</code></td><td class="num">3</td><td>2라운드 APPROVED (<code>sentenceEnding</code> CRLF 대응)</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <aside class="note note-info">
+      <p class="note-title"><svg class="ic" aria-hidden="true"><use href="#i-info"/></svg>파일 수 집계</p>
+      <p><code>SessionModel.swift</code>가 #59와 #60 양쪽에서 수정되어 이슈별 파일 수 합계는 16건이고, 중복을 제외한 실제 변경 파일 수는 15개입니다.</p>
+    </aside>
+    <p><b>작업 방식.</b> 저장소에 영구 테스트 타깃을 추가하지 않고, 임시 스크래치 벤치마크로 변경 전후 실행 시간과 SHA-256 출력 다이제스트를 비교해 동등성을 검증했습니다. #59 완료 후에는 <code>/swarm</code>으로 #60·#61·#62를 격리 워크스페이스에서 병렬 진행하고 직렬로 <code>develop</code>에 병합했습니다.</p>
+  </section>
+
+  <section class="sec" id="issue-59">
+    <h2>실시간 전사·SwiftUI 핫패스 정리 (#59)</h2>
+    <p><b>핵심 문제.</b> 실시간 전사 중 <code>volatile</code> 텍스트가 초당 여러 번 갱신되거나 마우스가 문단 위를 지나갈 때마다 <code>ContentView.body</code>가 전체 문단 목록을 다시 평가하고, 툴바 비활성 판정용 <code>allSourceText.isEmpty</code>가 전체 회의 원문을 문자열로 결합했다 버리고 있었습니다.</p>
+    <div class="tbl-wrap">
+      <table>
+        <caption>표 2 이슈 #59 파일별 변경 내용</caption>
+        <thead><tr>
+          <th scope="col">파일</th>
+          <th scope="col">이전(Before)</th>
+          <th scope="col">이후(After)</th>
+        </tr></thead>
+        <tbody>
+          <tr><th scope="row"><code>ContentView.swift</code></th><td>루트에서 <code>volatile</code>·<code>hoveredBlock</code>·<code>focusedBlockAction</code>·<code>allSourceText.isEmpty</code>를 직접 읽어 전체 목록 재평가</td><td><code>TranscriptColumns</code>·<code>TranscriptBlockRow</code>·<code>LiveRowView</code>로 분리해 상태 구독 국소화, <code>!model.hasCopyableSource</code> O(1) 참조</td></tr>
+          <tr><th scope="row"><code>SessionModel.swift</code></th><td>단일 언어 모드에서도 완료된 과거 <code>segments</code> 전체를 선형 스캔하고 메모리에 누적; <code>monitorRecording</code> 250ms 폴링 루프</td><td>완료 세그먼트 즉시 정리(보조 언어 모드만 <code>flushedSecondaryRanges</code> 유지), <code>pendingText</code>·<code>showsLiveRow</code>·<code>hasCopyableSource</code> 파생 프로퍼티, 폴링 제거</td></tr>
+          <tr><th scope="row"><code>MeetingRecordingWriter.swift</code></th><td>오류 코드를 원자 변수에만 저장하고 외부 폴링에 의존</td><td><code>onFirstError</code> 콜백을 추가해 최초 오류 발생 시 1회만 즉시 알림</td></tr>
+          <tr><th scope="row"><code>Transcriber.swift</code></th><td>오류 감지용 폴링 경로만 존재</td><td><code>start(..., onRecordingFailure:)</code> 파라미터로 <code>MeetingRecordingWriter</code> 오류 콜백 전달</td></tr>
+          <tr><th scope="row"><code>DesignTokens.swift</code></th><td>macOS 기본 글꼴(<code>""</code>)에서도 <code>NSFontManager</code> 반복 호출; <code>heading(size:)</code>마다 <code>NSFontDescriptor</code> 재생성</td><td>빈 글꼴 즉시 <code>.system(size:)</code> 반환, 고정 크기(12/13/15) <code>heading</code> 정적 캐시</td></tr>
+          <tr><th scope="row"><code>MeetingDraftView.swift</code></th><td>근거 문단 표시마다 <code>model.blocks.firstIndex</code> O(N) 탐색 및 섹션별 <code>filter</code> 반복</td><td><code>[UUID: Int]</code> 딕셔너리 1회 생성(O(1) 조회) 및 <code>Dictionary(grouping:by:)</code> 섹션 그룹핑</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <figure>
+      <svg class="chart" viewBox="0 0 880 210" role="img" aria-labelledby="cap1">
+        <text class="bd" x="0" y="20">이전(Before): 루트 뷰 집중 구독 · 250ms 폴링</text>
+        <rect class="fr b" x="0" y="34" width="210" height="54" rx="4"/>
+        <text x="105" y="57" text-anchor="middle">volatile · hover · focus 변경</text>
+        <text class="dim sm" x="105" y="75" text-anchor="middle">allSourceText.isEmpty 결합</text>
+        <line class="ln" x1="210" y1="61" x2="254" y2="61"/><path class="ah" d="M254 56 262 61 254 66Z"/>
+        <rect class="fr c" x="262" y="34" width="250" height="54" rx="4"/>
+        <text x="387" y="57" text-anchor="middle">ContentView.body 전체 재평가</text>
+        <text class="dim sm" x="387" y="75" text-anchor="middle">모든 문단 행 + 폰트 조회 반복</text>
+        <line class="ln" x1="512" y1="61" x2="556" y2="61"/><path class="ah" d="M556 56 564 61 556 66Z"/>
+        <rect class="fr d" x="564" y="34" width="316" height="54" rx="4"/>
+        <text x="722" y="57" text-anchor="middle">SessionModel 전체 segments 스캔 (O(N²))</text>
+        <text class="dim sm" x="722" y="75" text-anchor="middle">recordingMonitor 250ms 무한 폴링</text>
+
+        <text class="bd" x="0" y="120">이후(After): 변경 행 국소화 · 이벤트 기반 알림</text>
+        <rect class="fr a" x="0" y="134" width="210" height="54" rx="4"/>
+        <text x="105" y="157" text-anchor="middle">LiveRowView 단독 구독</text>
+        <text class="dim sm" x="105" y="175" text-anchor="middle">volatile · pendingText 격리</text>
+        <line class="ln" x1="210" y1="161" x2="254" y2="161"/><path class="ah" d="M254 156 262 161 254 166Z"/>
+        <rect class="fr a" x="262" y="134" width="250" height="54" rx="4"/>
+        <text x="387" y="157" text-anchor="middle">TranscriptBlockRow 행별 상태</text>
+        <text class="dim sm" x="387" y="175" text-anchor="middle">로컬 hover/focus · hasCopyableSource</text>
+        <line class="ln" x1="512" y1="161" x2="556" y2="161"/><path class="ah" d="M556 156 564 161 556 166Z"/>
+        <rect class="fr a" x="564" y="134" width="316" height="54" rx="4"/>
+        <text x="722" y="157" text-anchor="middle">미확정 세그먼트만 유지 + 즉시 정리</text>
+        <text class="dim sm" x="722" y="175" text-anchor="middle">onFirstError 최초 오류 1회 콜백</text>
+
+        <rect class="fr a" x="580" y="196" width="12" height="12" rx="2"/><text class="sm" x="598" y="206">최적화 구조</text>
+        <rect class="fr b" x="690" y="196" width="12" height="12" rx="2"/><text class="sm" x="708" y="206">이벤트 유입</text>
+        <rect class="fr c" x="795" y="196" width="12" height="12" rx="2"/><text class="sm" x="813" y="206">광범위 재평가</text>
+      </svg>
+      <figcaption>
+        <p id="cap1">그림 1 실시간 전사·UI 갱신 경로의 구조 변화 (#59)</p>
+        <button type="button" class="btn" data-zoom>확대</button>
+      </figcaption>
+    </figure>
+    <p><b>동등성 확인.</b> <code>hasCopyableSource</code>는 <code>blocks</code>·<code>segments</code>·<code>pendingText</code> 조합에서 <code>allSourceText.isEmpty == false</code>와 모든 경우(0문단·단일 빈 문단·2문단 이상·진행 중 문단)가 일치합니다. <code>averageConfidence(of:)</code>도 기존 run coalescing 의미를 유지하도록 <code>for (value, _) in text.runs[\.transcriptionConfidence]</code>로 작성하고 중간 <code>[Double]</code> 배열만 제거했습니다.</p>
+  </section>
+
+  <section class="sec" id="issue-60">
+    <h2>대량 번역·용어집·유사도 파이프라인 정리 (#60)</h2>
+    <p><b>핵심 문제.</b> 자막·오디오 파일을 가져올 때 문단 수만큼 <code>Task</code> 체인과 <code>TranslationSession</code>을 개별 생성했고, <code>Glossary</code>는 보정·후보정 때마다 <code>UserDefaults</code> JSON을 다시 디코딩하고 정규식을 재컴파일했습니다. <code>Translator.similarity</code>는 매 글자 쌍마다 중간 배열과 <code>String</code> 힙 객체를 생성했습니다.</p>
+    <div class="tbl-wrap">
+      <table>
+        <caption>표 3 이슈 #60 파일별 변경 내용</caption>
+        <thead><tr>
+          <th scope="col">파일</th>
+          <th scope="col">이전(Before)</th>
+          <th scope="col">이후(After)</th>
+        </tr></thead>
+        <tbody>
+          <tr><th scope="row"><code>SessionModel.swift</code></th><td><code>startImported</code>가 문단마다 <code>appendBlock</code>을 호출해 N개 <code>Task</code> 체인 생성(취소 시 마지막 1개만 취소)</td><td>단일 순차 <code>translationTask</code>에서 <code>Translator.translateSequentially</code> 호출, 취소 시 즉시 루프 중단, 입력 순서 유지</td></tr>
+          <tr><th scope="row"><code>Translator.swift</code></th><td>문단마다 <code>TranslationSession</code> 생성; <code>similarity</code>가 <code>[Character]</code>·<code>String</code> 다수 할당; <code>Locale(identifier: "en")</code> 매번 생성</td><td>단일 세션 재사용 <code>translateSequentially</code> 추가, 값 타입 <code>Bigram</code> 단일 패스, <code>englishLocale</code> 정적 상수화</td></tr>
+          <tr><th scope="row"><code>Glossary.swift</code></th><td>매 호출마다 <code>JSONDecoder</code> 실행 및 모든 용어 <code>NSRegularExpression</code> 재컴파일</td><td><code>Mutex</code>로 보호되는 <code>Cache</code>에 원본 <code>Data</code> 기반 파싱 결과와 컴파일된 정규식 캐시 보관</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <aside class="note note-info">
+      <p class="note-title"><svg class="ic" aria-hidden="true"><use href="#i-info"/></svg>Codex 리뷰 반영</p>
+      <p>1차 구현에는 정규식 캐시가 512개를 넘으면 전체를 비우는 분기가 있었으나, 한 문단에서 513개 이상 패턴을 조회하면 다음 문단에서도 모두 재컴파일되는 문제를 지적받아 제거했습니다.</p>
+    </aside>
+    <p><b>캐시 수명 정책.</b> <code>Glossary</code> 정규식 캐시는 임의 개수 상한으로 전체 삭제하지 않고, <code>currentEntries()</code>에서 저장된 <code>UserDefaults</code> 용어집 <code>Data</code>가 바뀔 때만 <code>regexes.removeAll()</code>로 초기화합니다. 덕분에 용어집이 바뀌지 않는 동안에는 문단 수와 무관하게 재컴파일이 일어나지 않으며, 용어집을 편집하면 즉시 갱신됩니다.</p>
+  </section>
+
+  <section class="sec" id="issue-61">
+    <h2>SQLite 이력·녹음 저장소 I/O 정리 (#61)</h2>
+    <p><b>핵심 문제.</b> <code>MeetingHistoryStore</code>는 <code>list</code>·<code>search</code>·<code>load</code>·<code>save</code> 호출마다 디렉터리 생성, <code>sqlite3_open_v2</code>, <code>PRAGMA foreign_keys = ON</code>, <code>sqlite3_close</code>를 반복해 SQLite 페이지 캐시를 매번 버렸습니다. <code>JSONEncoder</code>·<code>JSONDecoder</code>·<code>Locale</code>·<code>Date.FormatStyle</code>도 호출마다 재생성되고 있었습니다.</p>
+    <div class="tbl-wrap">
+      <table>
+        <caption>표 4 이슈 #61 파일별 변경 내용</caption>
+        <thead><tr>
+          <th scope="col">파일</th>
+          <th scope="col">이전(Before)</th>
+          <th scope="col">이후(After)</th>
+        </tr></thead>
+        <tbody>
+          <tr><th scope="row"><code>MeetingHistoryStore.swift</code></th><td>매 트랜잭션 연결 열기·닫기 및 코더·로케일 재생성</td><td>actor 내부 <code>handle</code>·<code>encoder</code>·<code>decoder</code> 재사용, <code>isolated deinit</code> 정리, <code>searchFoldingLocale</code> 상수화, 오류 시 명시적 <code>ROLLBACK</code> 및 연결 오류 시 닫고 재열기</td></tr>
+          <tr><th scope="row"><code>MeetingRecordingStore.swift</code></th><td><code>publishFinished</code>·<code>readEntry</code>마다 코더 생성; <code>entry</code>·<code>audioURL</code> 분리 호출</td><td><code>encoder</code>·<code>decoder</code> 재사용, 단일 stat 기반 <code>playable(id:)</code> 추가</td></tr>
+          <tr><th scope="row"><code>MeetingRecordingView.swift</code></th><td><code>loadRecording</code>에서 <code>store.entry(id:)</code>와 <code>store.audioURL(id:)</code>를 2회 호출</td><td><code>store.playable(id: recordingID)</code> 1회 호출로 통합</td></tr>
+          <tr><th scope="row"><code>MeetingHistoryView.swift</code></th><td><code>historyDate</code> 호출마다 <code>Date.FormatStyle</code> 체인 생성</td><td><code>historyDateFormat</code> 정적 상수 재사용</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><b>안전성 유지.</b> SQLite 파일 포맷·저널 모드·테이블·트리거·FTS5 정의는 전혀 변경하지 않았습니다. 초기 구현에 포함했던 <code>archiveVersion</code> 캐시는 Codex 리뷰에서 <code>user_version</code>·<code>application_id</code> 검증 생략 위험이 지적되어 즉시 제거했으며, 재사용 연결에서도 매 트랜잭션마다 <code>prepareArchive()</code> 검증을 수행합니다.</p>
+  </section>
+
+  <section class="sec" id="issue-62">
+    <h2>초안·질의·Markdown 텍스트 처리 정리 (#62)</h2>
+    <p><b>핵심 문제.</b> 회의록 초안 검증, Markdown 내보내기, 질의 키워드 추출 경로는 문장·줄·토큰마다 <code>NSRegularExpression</code>을 다시 컴파일하거나 22개 원소 <code>Set&lt;Character&gt;</code>를 새로 만들고, 영문·일본어 토큰에도 한글 조사 18개 <code>hasSuffix</code>를 매번 검사하고 있었습니다.</p>
+    <div class="tbl-wrap">
+      <table>
+        <caption>표 5 이슈 #62 파일별 변경 내용</caption>
+        <thead><tr>
+          <th scope="col">파일</th>
+          <th scope="col">이전(Before)</th>
+          <th scope="col">이후(After)</th>
+        </tr></thead>
+        <tbody>
+          <tr><th scope="row"><code>MeetingDraft.swift</code></th><td>문장 분할·질문 어미 검사마다 정규식 재컴파일, <code>placeholderValues</code>·<code>Locale</code> 반복 생성</td><td><code>sentenceEndingRegex</code>·<code>questionEndingRegex</code>·<code>placeholderValues</code>·<code>koLocale</code> 정적 상수화, <code>enumerateMatches</code> 단일 패스 분할</td></tr>
+          <tr><th scope="row"><code>MeetingMarkdownExport.swift</code></th><td><code>escape</code> 호출마다 구두점 <code>Set</code> 재생성, 섹션마다 <code>draft.items.filter</code> 반복</td><td><code>markdownPunctuation</code> 정적 상수화, <code>reserveCapacity(text.utf8.count)</code>, <code>Dictionary(grouping:by:)</code></td></tr>
+          <tr><th scope="row"><code>MeetingQuestion.swift</code></th><td>모든 언어 토큰에 한글 조사 18개 <code>hasSuffix</code> 실행</td><td>마지막 <code>Character</code>가 한글(NFC/NFD 자모)일 때만 조사 검사 진입</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <aside class="note note-caution">
+      <p class="note-title"><svg class="ic" aria-hidden="true"><use href="#i-caution"/></svg>CRLF 경계 결함 수정</p>
+      <p>Codex 리뷰에서 <code>enumerateMatches</code> 전환 시 <code>\r\n</code>이 Swift 단일 문자로 취급되어 <code>Range(match.range, in: text)</code>가 실패하고 줄 경계를 건너뛰는 문제가 발견되었습니다.</p>
+    </aside>
+    <p><b>수정 결과.</b> <code>MeetingDraft.swift</code>의 <code>sentenceEnding</code> 줄바꿈 패턴을 <code>\r?\n</code>으로 고쳐 CRLF 전체를 매치하도록 보완했습니다. 이로써 다음 줄에 명시된 업무·담당자·기한도 기존과 동일하게 문장 시작 조건을 충족합니다.</p>
+  </section>
+
+  <section class="sec" id="benchmark">
+    <h2>Before &amp; After 실측 및 검증</h2>
+    <p>모든 수치는 백그라운드 빌드가 없는 <b>완전 유휴 상태</b>에서 기준 바이너리(<code>bench_before</code>)와 4개 이슈가 모두 반영된 최종 바이너리(<code>bench_after_final</code>, <code>swiftc -O -swift-version 6</code>)를 연속 실행해 측정했습니다. 모든 항목에서 출력 문자열·카운트의 SHA-256 다이제스트가 <b>15/15 완전 일치</b>했습니다.</p>
+    <figure>
+      <svg class="chart" viewBox="0 0 880 286" role="img" aria-labelledby="cap2">
+        <line class="axis" x1="250" y1="12" x2="250" y2="248"/>
+        <text class="sm" x="240" y="34" text-anchor="end">Glossary.guidance (×200)</text>
+        <rect class="bar-old" x="250" y="18" width="520" height="14"/><text class="sm val" x="778" y="30">4,301.1 ms</text>
+        <rect class="bar-new" x="250" y="34" width="19" height="14"/><text class="sm val" x="277" y="46">157.6 ms (27.3x)</text>
+
+        <text class="sm" x="240" y="74" text-anchor="end">MeetingDraft.draft (×200)</text>
+        <rect class="bar-old" x="250" y="58" width="340" height="14"/><text class="sm val" x="598" y="70">2,814.9 ms</text>
+        <rect class="bar-new" x="250" y="74" width="228" height="14"/><text class="sm val" x="486" y="86">1,889.5 ms (1.49x)</text>
+
+        <text class="sm" x="240" y="114" text-anchor="end">MeetingQuestion.shortlist (×50)</text>
+        <rect class="bar-old" x="250" y="98" width="255" height="14"/><text class="sm val" x="513" y="110">2,112.2 ms</text>
+        <rect class="bar-new" x="250" y="114" width="208" height="14"/><text class="sm val" x="466" y="126">1,720.3 ms (1.23x)</text>
+
+        <text class="sm" x="240" y="154" text-anchor="end">MarkdownExport.data (×50)</text>
+        <rect class="bar-old" x="250" y="138" width="52" height="14"/><text class="sm val" x="310" y="150">431.0 ms</text>
+        <rect class="bar-new" x="250" y="154" width="43" height="14"/><text class="sm val" x="301" y="166">359.2 ms (1.20x)</text>
+
+        <text class="sm" x="240" y="194" text-anchor="end">HistoryStore.search (×100)</text>
+        <rect class="bar-old" x="250" y="178" width="34" height="14"/><text class="sm val" x="292" y="190">279.8 ms</text>
+        <rect class="bar-new" x="250" y="194" width="21" height="14"/><text class="sm val" x="279" y="206">176.1 ms (1.59x)</text>
+
+        <text class="sm" x="240" y="234" text-anchor="end">Translator.similarity (×2,000)</text>
+        <rect class="bar-old" x="250" y="218" width="25" height="14"/><text class="sm val" x="283" y="230">207.2 ms</text>
+        <rect class="bar-new" x="250" y="234" width="13" height="14"/><text class="sm val" x="271" y="246">105.2 ms (2.0x)</text>
+
+        <rect class="bar-old" x="250" y="264" width="12" height="10"/><text class="sm" x="268" y="273">Before (v0.1.63)</text>
+        <rect class="bar-new" x="390" y="264" width="12" height="10"/><text class="sm" x="408" y="273">After (v0.1.67)</text>
+      </svg>
+      <figcaption>
+        <p id="cap2">그림 2 주요 고비용 작업 Before &amp; After 실행 시간 비교 (ms, 낮을수록 빠름)</p>
+        <button type="button" class="btn" data-zoom>확대</button>
+      </figcaption>
+    </figure>
+    <div class="tbl-wrap">
+      <table>
+        <caption>표 6 전체 15개 항목 실측 결과 및 동등성 다이제스트</caption>
+        <thead><tr>
+          <th scope="col">이슈</th>
+          <th scope="col">측정 항목</th>
+          <th scope="col" class="num">Before (ms)</th>
+          <th scope="col" class="num">After (ms)</th>
+          <th scope="col" class="num">개선 배수</th>
+          <th scope="col">SHA-256 다이제스트</th>
+        </tr></thead>
+        <tbody>
+          <tr><th scope="row">#59</th><td><code>Typography.body(family: "", size: 15)</code> ×2,000</td><td class="num">18.179</td><td class="num">0.309</td><td class="num">58.8x</td><td><code>81a83544cf93c245</code> (일치)</td></tr>
+          <tr><th scope="row">#59</th><td><code>Typography.heading(size: 12/13/15)</code> ×1,000</td><td class="num">33.560</td><td class="num">8.626</td><td class="num">3.9x</td><td><code>40510175845988f1</code> (일치)</td></tr>
+          <tr><th scope="row">#59</th><td><code>hasCopyableSource</code> vs <code>allSourceText.isEmpty</code> ×1,000</td><td class="num">30.942</td><td class="num">0.000</td><td class="num">&gt;30,000x</td><td><code>40510175845988f1</code> (일치)</td></tr>
+          <tr><th scope="row">#59</th><td>단일 언어 세그먼트 스캔 (2,000개)</td><td class="num">38.643</td><td class="num">0.041</td><td class="num">942.5x</td><td><code>0604cd3138feed20</code> (일치)</td></tr>
+          <tr><th scope="row">#60</th><td><code>Glossary.currentEntries</code> ×200</td><td class="num">52.104</td><td class="num">0.401</td><td class="num">129.9x</td><td><code>876c9b16254e157d</code> (일치)</td></tr>
+          <tr><th scope="row">#60</th><td><code>Glossary.guidance</code> (용어 100 × 문단 200)</td><td class="num">4,301.091</td><td class="num">157.587</td><td class="num">27.3x</td><td><code>1d29b85709e5f74b</code> (일치)</td></tr>
+          <tr><th scope="row">#60</th><td><code>Translator.similarity</code> ×2,000</td><td class="num">207.215</td><td class="num">105.194</td><td class="num">2.0x</td><td><code>0b9f68bc3d0722d9</code> (일치)</td></tr>
+          <tr><th scope="row">#61</th><td><code>MeetingHistoryStore.save</code> ×50</td><td class="num">24.187</td><td class="num">22.140</td><td class="num">1.09x</td><td><code>1a6562590ef19d10</code> (일치)</td></tr>
+          <tr><th scope="row">#61</th><td><code>MeetingHistoryStore.list</code> ×100</td><td class="num">15.460</td><td class="num">4.331</td><td class="num">3.57x</td><td><code>0f8eb4b72b6e0c9e</code> (일치)</td></tr>
+          <tr><th scope="row">#61</th><td><code>MeetingHistoryStore.search</code> ×100</td><td class="num">279.784</td><td class="num">176.126</td><td class="num">1.59x</td><td><code>3bb78535cc9555ff</code> (일치)</td></tr>
+          <tr><th scope="row">#61</th><td><code>MeetingHistoryStore.load</code> ×100</td><td class="num">22.177</td><td class="num">9.200</td><td class="num">2.41x</td><td><code>81a83544cf93c245</code> (일치)</td></tr>
+          <tr><th scope="row">#61</th><td><code>historyDate</code> ×5,000</td><td class="num">11.791</td><td class="num">7.662</td><td class="num">1.54x</td><td><code>370e407bb6c8dede</code> (일치)</td></tr>
+          <tr><th scope="row">#62</th><td><code>MeetingMarkdownExport.data</code> ×50</td><td class="num">430.996</td><td class="num">359.230</td><td class="num">1.20x</td><td><code>4938afdfbb2486e1</code> (일치)</td></tr>
+          <tr><th scope="row">#62</th><td><code>MeetingDraftGenerator.draft</code> ×200</td><td class="num">2,814.917</td><td class="num">1,889.517</td><td class="num">1.49x</td><td><code>82b895781c27d7fb</code> (일치)</td></tr>
+          <tr><th scope="row">#62</th><td><code>MeetingQuestion.shortlist</code> ×50</td><td class="num">2,112.189</td><td class="num">1,720.336</td><td class="num">1.23x</td><td><code>0ce35ba010a2eca0</code> (일치)</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <h3>이슈별 검증 절차</h3>
+    <ol class="steps">
+      <li><b>동작 분석과 이슈 분리.</b> <code>code-review-graph</code> MCP와 <code>write-swift</code> 기준으로 병목을 4개 영역(#59~#62)으로 분리해 GitHub 이슈에 등록했습니다.</li>
+      <li><b>macOS·iOS 빌드 검증.</b> 각 이슈 워크트리에서 <code>xcodegen generate</code> 후 macOS(<code>LiveTrans</code>)와 iOS(<code>LiveTrans-iOS</code>) Debug 빌드를 모두 통과했습니다.</li>
+      <li><b>동등성·시간 실측.</b> 저장소 밖 스크래치 벤치마크로 출력 해시 일치와 실행 시간 단축을 확인했습니다.</li>
+      <li><b>Codex 교차 리뷰 수렴.</b> <code>gpt-6.2-sol/medium</code> 리뷰로 #60·#61·#62의 Major 지적 3건을 즉시 수정하고 모든 이슈에서 <code>APPROVED</code>를 받았습니다.</li>
+      <li><b>커밋·반영·릴리스.</b> Conventional Commits 규약으로 <code>develop</code>에 직렬 반영하고, <code>main</code> 푸시 릴리스 훅으로 <code>v0.1.67</code>을 배포했습니다.</li>
+    </ol>
+  </section>
+
+  <section class="sec" id="principles">
+    <h2>설계 원칙과 보류 항목</h2>
+    <p><b>동일 동작과 최소 변경.</b> <mark>확인된 병목만 수정하고, 요청되지 않은 추상화·폴백·방어 코드·영구 테스트 타깃은 추가하지 않았습니다.</mark> 모든 변경은 기존 공개 시그니처와 데이터 포맷(SQLite 스키마·저널 모드, JSON 직렬화, 화면 레이아웃)을 그대로 유지합니다.</p>
+    <ul>
+      <li><b>미사용 <code>Transcriber.recordingFailure</code> 정리 보류 (#59 Minor).</b> 폴링 제거 후 호출처가 없으나 동작에 영향이 없어 범위 밖으로 남겼습니다.</li>
+      <li><b>보조 언어 모드 시간 범위 인덱스 보류 (#59 Suggestion).</b> 단일 언어 기본 모드 병목은 제거했고, 보조 언어 모드의 긴 회의용 구간 인덱스는 실제 지연이 확인될 때 검토합니다.</li>
+      <li><b>SQLite 스키마·저널 모드 무변경 (#61).</b> 기존 저장 파일과의 완전한 호환을 위해 WAL 전환 등은 적용하지 않았습니다.</li>
+    </ul>
+    <details class="qa">
+      <summary>최적화 전후에 실제 앱의 화면이나 저장 데이터가 달라지나요?</summary>
+      <div class="ans"><p>달라지지 않습니다. 레이아웃·색상·번역 파이프라인 순서·SQLite 스키마·저널 모드는 변경 전과 동일하며, 15개 벤치마크 항목 모두 출력의 SHA-256 다이제스트가 일치했습니다.</p></div>
+    </details>
+    <details class="qa">
+      <summary>저장소에 단위 테스트 파일을 추가하지 않은 이유는 무엇인가요?</summary>
+      <div class="ans"><p>이 저장소는 앱 타깃만 운영하고 있으며 과도한 테스트 추가 금지 원칙에 따라 임시 스크래치 벤치마크로 동등성과 성능만 실측한 뒤 임시 산출물을 정리했습니다.</p></div>
+    </details>
+    <details class="qa">
+      <summary>이후 다시 최적화 결과를 검증하려면 어떻게 하나요?</summary>
+      <div class="ans"><p>기준 커밋(<code>1efc1c7</code>)과 현재 커밋(<code>11082b8</code>) 사이를 <code>git diff 1efc1c7..11082b8</code>로 확인하고, 같은 워크로드로 유휴 상태에서 비교하면 됩니다.</p></div>
+    </details>
+  </section>
+
+</main>
+
+<footer class="doc-foot">
+  <p>기준 커밋 <code>1efc1c7</code>(v0.1.63) → 반영 커밋 <code>11082b8</code>(v0.1.67) · 2026-12-30 작성 · 모든 수치는 유휴 상태 실측 결과입니다.</p>
+</footer>
+
+<dialog class="dlg" id="dlg" aria-labelledby="dlg-t">
+  <div class="dlg-head">
+    <p class="dlg-title" id="dlg-t"></p>
+    <form method="dialog"><button type="submit" class="btn">닫기</button></form>
+  </div>
+  <div class="dlg-body"></div>
+</dialog>
+
+<script>
+(function () {
+  var root = document.documentElement;
+  var sel = document.getElementById('lang');
+
+  // 언어 전환: <html lang> 을 바꾸면 CSS 가 나머지를 처리한다. 탭 제목도 h1 에서 가져온다.
+  function setLang(v) {
+    root.lang = v;
+    var h = document.querySelector('h1 [data-lang="' + v + '"]');
+    if (h) document.title = h.textContent.trim().replace(/\s+/g, ' ');
+  }
+  // 단일 언어 문서(build --lang ja|ko)에는 select 가 없다.
+  if (sel) {
+    setLang(sel.value); // 새로고침 때 브라우저가 복원한 select 값과 맞춘다
+    sel.addEventListener('change', function () { setLang(sel.value); });
+  }
+
+  document.querySelectorAll('[data-print]').forEach(function (b) {
+    b.addEventListener('click', function () { window.print(); });
+  });
+
+  // 도표 확대: figure 의 svg 와 캡션을 복제해 하나뿐인 dialog 에 넣는다.
+  var dlg = document.getElementById('dlg');
+  if (dlg) {
+    document.querySelectorAll('[data-zoom]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var fig = b.closest('figure');
+        dlg.querySelector('.dlg-title').innerHTML = fig.querySelector('figcaption p').innerHTML;
+        dlg.querySelector('.dlg-body').replaceChildren(fig.querySelector('.chart').cloneNode(true));
+        dlg.showModal();
+      });
+    });
+    // 화면 캡처 확대: figure.shot 의 img 를 누르면(Enter·Space 도) 그 이미지와 캡션을 같은 dialog 에 넣는다.
+    // .pair 처럼 한 판에 여러 장이면 누른 한 장만 연다.
+    document.querySelectorAll('figure.shot img').forEach(function (img) {
+      img.tabIndex = 0;
+      img.setAttribute('role', 'button');
+      function open() {
+        var big = img.cloneNode(true);
+        big.removeAttribute('tabindex');
+        big.removeAttribute('role');
+        dlg.querySelector('.dlg-title').innerHTML = img.closest('figure').querySelector('figcaption p').innerHTML;
+        dlg.querySelector('.dlg-body').replaceChildren(big);
+        dlg.showModal();
+      }
+      img.addEventListener('click', open);
+      img.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); }
+      });
+    });
+    dlg.addEventListener('click', function (e) { if (e.target === dlg) dlg.close(); });
+  }
+
+  // 인쇄할 때는 접힌 Q&A 를 모두 펼쳤다가 되돌린다.
+  var folded = [];
+  window.addEventListener('beforeprint', function () {
+    folded = [];
+    document.querySelectorAll('details:not([open])').forEach(function (d) { d.open = true; folded.push(d); });
+  });
+  window.addEventListener('afterprint', function () {
+    folded.forEach(function (d) { d.open = false; });
+  });
+})();
+
+</script>
+</body>
+</html>
